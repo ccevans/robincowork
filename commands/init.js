@@ -1,7 +1,10 @@
 import { mkdirSync, writeFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import yaml from 'js-yaml';
-import { ROBIN_DIR, CONFIG_FILE, DEFAULTS } from '../lib/config.js';
+import { ROBIN_DIR, CONFIG_FILE } from '../lib/config.js';
+import { STEPS, CATEGORIES } from '../lib/steps.js';
+import { STARTER_PIPELINES } from '../lib/pipelines.js';
+import { STARTER_CHANNELS } from '../lib/channels.js';
 
 export async function init(opts = {}) {
   const root = process.cwd();
@@ -11,11 +14,15 @@ export async function init(opts = {}) {
     return;
   }
 
-  console.log('\n  Robin Cowork — your AI marketing team\n');
+  console.log('\n  Robin Cowork — composable AI marketing pipelines\n');
 
-  // Create directory structure
+  // ── Directory structure ────────────────────────────────────────────────
   const dirs = [
     ROBIN_DIR,
+    `${ROBIN_DIR}/pipelines`,
+    `${ROBIN_DIR}/briefs`,
+    `${ROBIN_DIR}/channels`,
+    `${ROBIN_DIR}/audiences`,
     `${ROBIN_DIR}/campaigns`,
     `${ROBIN_DIR}/jobs`,
     `${ROBIN_DIR}/jobs/prompts`,
@@ -34,7 +41,7 @@ export async function init(opts = {}) {
     mkdirSync(join(root, dir), { recursive: true });
   }
 
-  // Write .robinrc.yml
+  // ── .robinrc.yml ────────────────────────────────────────────────────────
   const config = {
     project: root.split('/').pop(),
     robin_dir: ROBIN_DIR,
@@ -46,7 +53,6 @@ export async function init(opts = {}) {
       channels: {
         content: '# C0123456789',
         leads: '# C0123456789',
-        engineering: '# C0123456789',
       },
     },
     scheduling: {
@@ -70,34 +76,161 @@ export async function init(opts = {}) {
 
   writeFileSync(join(root, CONFIG_FILE), yaml.dump(config, { lineWidth: 120 }));
 
-  // Write CLAUDE.md for the workspace
+  // ── 5 Starter pipelines ────────────────────────────────────────────────
+  for (const [slug, pipeline] of Object.entries(STARTER_PIPELINES)) {
+    writeFileSync(
+      join(root, ROBIN_DIR, 'pipelines', `${slug}.yml`),
+      yaml.dump(pipeline, { lineWidth: 120 })
+    );
+  }
+
+  // ── Starter channels ──────────────────────────────────────────────────
+  for (const [slug, channel] of Object.entries(STARTER_CHANNELS)) {
+    writeFileSync(
+      join(root, ROBIN_DIR, 'channels', `${slug}.yml`),
+      yaml.dump(channel, { lineWidth: 120 })
+    );
+  }
+
+  // ── Agent definitions (one per step agent) ────────────────────────────
+  const agentsDone = new Set();
+  for (const [slug, step] of Object.entries(STEPS)) {
+    if (agentsDone.has(step.agent)) continue;
+    agentsDone.add(step.agent);
+
+    const agent = {
+      name: step.agent.replace('robin-', '').replace(/(^|\-)(\w)/g, (_, d, c) => (d ? ' ' : '') + c.toUpperCase()),
+      slug: step.agent,
+      role: step.description,
+      skills: step.skills,
+      category: step.category,
+      default_config: step.default_config,
+    };
+
+    writeFileSync(
+      join(root, ROBIN_DIR, 'agents', `${step.agent}.yml`),
+      yaml.dump(agent, { lineWidth: 120 })
+    );
+  }
+
+  // ── Skill stubs (one per skill referenced in steps) ───────────────────
+  const skillsDone = new Set();
+  for (const step of Object.values(STEPS)) {
+    for (const skill of step.skills) {
+      if (skillsDone.has(skill)) continue;
+      skillsDone.add(skill);
+
+      const skillDir = join(root, ROBIN_DIR, 'skills', skill);
+      mkdirSync(skillDir, { recursive: true });
+
+      writeFileSync(
+        join(skillDir, 'SKILL.md'),
+        `# ${skill}\n\nSkill knowledge for the ${step.name} step.\n\n## Guidelines\n\n- Add domain knowledge here\n- Reference materials, examples, and rules\n`
+      );
+
+      writeFileSync(
+        join(skillDir, 'learnings.md'),
+        `# ${skill} — Learnings\n\nCapture lessons learned from each run.\n`
+      );
+    }
+  }
+
+  // ── Pipeline presets (templates dir) ──────────────────────────────────
+  const presets = {
+    'pipeline-blog-content': STARTER_PIPELINES['blog-content'],
+    'pipeline-email-outreach': STARTER_PIPELINES['email-outreach'],
+    'pipeline-directory': STARTER_PIPELINES['directory'],
+    'pipeline-social-media': STARTER_PIPELINES['social-media'],
+    'pipeline-content-audit': STARTER_PIPELINES['content-audit'],
+  };
+
+  for (const [name, preset] of Object.entries(presets)) {
+    writeFileSync(
+      join(root, ROBIN_DIR, 'templates', `${name}.yml`),
+      yaml.dump({ ...preset, _template: true, _usage: `robin pipeline create my-pipeline --steps "${preset.steps.map(s => s.step).join(',')}"` }, { lineWidth: 120 })
+    );
+  }
+
+  // ── Job templates ────────────────────────────────────────────────────
+  const jobTemplates = {
+    'job-content-pipeline': {
+      name: 'Content Pipeline',
+      description: 'Research topics, write articles, review, and publish',
+      schedule: 'daily 2am',
+      config: { max_turns: 200, max_budget_usd: 35, timeout_secs: 7200 },
+    },
+    'job-lead-scraper': {
+      name: 'Lead Scraper',
+      description: 'Scrape and enrich leads from target sources',
+      schedule: 'daily 3am',
+      config: { max_turns: 15, max_budget_usd: 1, timeout_secs: 900 },
+    },
+    'job-directory-builder': {
+      name: 'Directory Builder',
+      description: 'Research and build local directory pages',
+      schedule: 'daily 2:30am',
+      config: { max_turns: 500, max_budget_usd: 55, timeout_secs: 10800 },
+    },
+    'job-content-reviewer': {
+      name: 'Content Reviewer',
+      description: 'Review recently published content for quality',
+      schedule: 'daily 8:30am',
+      config: { max_turns: 40, max_budget_usd: 8, timeout_secs: 3600 },
+    },
+  };
+
+  for (const [name, template] of Object.entries(jobTemplates)) {
+    writeFileSync(
+      join(root, ROBIN_DIR, 'templates', `${name}.yml`),
+      yaml.dump(template, { lineWidth: 120 })
+    );
+  }
+
+  // ── .claude/CLAUDE.md ──────────────────────────────────────────────────
   writeFileSync(join(root, '.claude', 'CLAUDE.md'), `# Robin Cowork
 
-This project uses Robin Cowork for AI marketing automation.
+This project uses Robin Cowork for composable AI marketing pipelines.
+
+## Core Concepts
+
+- **Steps** — Atomic building blocks (research, write, review, publish, etc.)
+- **Pipelines** — Ordered compositions of steps
+- **Briefs** — Units of work that flow through pipelines
+- **Channels** — How content gets published (git-pr, api-post, etc.)
+- **Audiences** — Target audience definitions for outreach
+- **Jobs** — Recurring scheduled work
+- **Campaigns** — Groups of related briefs
 
 ## Directory Structure
-- \`.robin/campaigns/\` — Campaign definitions (YAML)
-- \`.robin/jobs/\` — Scheduled job configs and prompts
-- \`.robin/automations/\` — Multi-step automation pipelines
-- \`.robin/outreach/\` — Outreach sequence definitions
-- \`.robin/agents/\` — Agent role definitions
-- \`.robin/skills/\` — Reusable skill files for agents
-- \`.robin/templates/\` — Message and content templates
-- \`.robin/state/\` — Runtime state (gitignored)
-- \`.robin/logs/\` — Run logs (gitignored)
+- \`.robin/pipelines/\`   — Pipeline definitions (YAML)
+- \`.robin/briefs/\`      — Brief directories (BRF-001--slug/)
+- \`.robin/channels/\`    — Channel adapter configs
+- \`.robin/audiences/\`   — Audience definitions
+- \`.robin/campaigns/\`   — Campaign definitions
+- \`.robin/jobs/\`        — Scheduled job configs and prompts
+- \`.robin/agents/\`      — Agent role definitions
+- \`.robin/skills/\`      — Skill knowledge files
+- \`.robin/templates/\`   — Pipeline and job presets
+- \`.robin/state/\`       — Runtime state (gitignored)
+- \`.robin/logs/\`        — Run logs (gitignored)
 
 ## Commands
-- \`robin campaign create "Name"\` — Create a campaign
-- \`robin job create name\` — Create a scheduled job
-- \`robin automation create name\` — Create a multi-step automation
-- \`robin outreach create name\` — Create an outreach sequence
-- \`robin run job <name>\` — Run a job manually
-- \`robin status\` — Health check all jobs
-- \`robin report --days 7\` — Usage report
-- \`robin dashboard\` — Workspace overview
+- \`robin pipeline create <name> --steps "a,b,c"\` — Create a pipeline
+- \`robin brief create <title> --pipeline <p>\`     — Create a brief
+- \`robin brief list --board\`                      — Kanban board view
+- \`robin brief run <id>\`                          — Run current step
+- \`robin brief advance <id>\`                      — Move to next step
+- \`robin channel create <name> --adapter <type>\`  — Create a channel
+- \`robin audience create <name>\`                  — Create an audience
+- \`robin campaign create <name>\`                  — Create a campaign
+- \`robin job create <name>\`                       — Create a scheduled job
+- \`robin steps\`                                   — List all available steps
+- \`robin status\`                                  — Health check
+- \`robin dashboard\`                               — Full workspace overview
+- \`robin report --days 7\`                         — Usage report
 `);
 
-  // Write .gitignore additions
+  // ── .gitignore additions ──────────────────────────────────────────────
   const gitignorePath = join(root, '.gitignore');
   const gitignoreAdditions = `
 # Robin Cowork
@@ -114,101 +247,25 @@ This project uses Robin Cowork for AI marketing automation.
     writeFileSync(gitignorePath, gitignoreAdditions.trim() + '\n');
   }
 
-  // Write starter agent definitions
-  const agents = {
-    'content-writer': {
-      name: 'Content Writer',
-      role: 'Writes blog posts, guides, and marketing copy',
-      skills: ['blog-writer', 'seo-optimizer'],
-      effort: 'high',
-      max_turns: 80,
-    },
-    'lead-researcher': {
-      name: 'Lead Researcher',
-      role: 'Scrapes and enriches lead data from web sources',
-      skills: ['web-scraper', 'data-enrichment'],
-      effort: 'medium',
-      max_turns: 30,
-    },
-    'seo-reviewer': {
-      name: 'SEO Reviewer',
-      role: 'Reviews content for SEO quality, meta tags, internal linking',
-      skills: ['seo-audit'],
-      effort: 'high',
-      max_turns: 40,
-    },
-    'outreach-drafter': {
-      name: 'Outreach Drafter',
-      role: 'Personalizes outreach messages for prospects',
-      skills: ['personalization', 'email-templates'],
-      effort: 'medium',
-      max_turns: 20,
-    },
-    'content-reviewer': {
-      name: 'Content Reviewer',
-      role: 'Reviews content for accuracy, tone, and brand consistency',
-      skills: ['editorial-review', 'brand-guidelines'],
-      effort: 'high',
-      max_turns: 40,
-    },
-  };
-
-  for (const [slug, agent] of Object.entries(agents)) {
-    writeFileSync(
-      join(root, ROBIN_DIR, 'agents', `${slug}.yml`),
-      yaml.dump(agent, { lineWidth: 120 })
-    );
-  }
-
-  // Write starter job templates
-  const jobTemplates = {
-    'content-pipeline': {
-      name: 'Content Pipeline',
-      description: 'Research topics, write articles, review, and publish',
-      schedule: 'daily 2am',
-      config: { max_turns: 200, max_budget_usd: 35, timeout_secs: 7200 },
-    },
-    'lead-scraper': {
-      name: 'Lead Scraper',
-      description: 'Scrape and enrich leads from target sources',
-      schedule: 'daily 3am',
-      config: { max_turns: 15, max_budget_usd: 1, timeout_secs: 900 },
-    },
-    'directory-builder': {
-      name: 'Directory Builder',
-      description: 'Research and build local directory pages',
-      schedule: 'daily 2:30am',
-      config: { max_turns: 500, max_budget_usd: 55, timeout_secs: 10800 },
-    },
-    'content-reviewer': {
-      name: 'Content Reviewer',
-      description: 'Review recently published content for quality',
-      schedule: 'daily 8:30am',
-      config: { max_turns: 40, max_budget_usd: 8, timeout_secs: 3600 },
-    },
-  };
-
-  for (const [slug, template] of Object.entries(jobTemplates)) {
-    writeFileSync(
-      join(root, ROBIN_DIR, 'templates', `job-${slug}.yml`),
-      yaml.dump(template, { lineWidth: 120 })
-    );
-  }
-
+  // ── Summary ────────────────────────────────────────────────────────────
   console.log('  Scaffolded:');
-  console.log(`    ${CONFIG_FILE}           — configuration`);
-  console.log(`    ${ROBIN_DIR}/campaigns/    — campaign definitions`);
-  console.log(`    ${ROBIN_DIR}/jobs/         — scheduled jobs`);
-  console.log(`    ${ROBIN_DIR}/automations/  — multi-step pipelines`);
-  console.log(`    ${ROBIN_DIR}/outreach/     — outreach sequences`);
-  console.log(`    ${ROBIN_DIR}/agents/       — 5 agent definitions`);
-  console.log(`    ${ROBIN_DIR}/templates/    — 4 job templates`);
-  console.log(`    .claude/CLAUDE.md     — workspace instructions`);
+  console.log(`    ${CONFIG_FILE}              — configuration`);
+  console.log(`    ${ROBIN_DIR}/pipelines/      — 5 starter pipelines`);
+  console.log(`    ${ROBIN_DIR}/channels/       — 4 channel adapters`);
+  console.log(`    ${ROBIN_DIR}/agents/         — ${agentsDone.size} agent definitions`);
+  console.log(`    ${ROBIN_DIR}/skills/         — ${skillsDone.size} skill stubs`);
+  console.log(`    ${ROBIN_DIR}/templates/      — 9 templates (5 pipeline + 4 job)`);
+  console.log(`    ${ROBIN_DIR}/briefs/         — ready for briefs`);
+  console.log(`    ${ROBIN_DIR}/campaigns/      — ready for campaigns`);
+  console.log(`    ${ROBIN_DIR}/audiences/      — ready for audiences`);
+  console.log(`    ${ROBIN_DIR}/jobs/           — ready for jobs`);
+  console.log(`    .claude/CLAUDE.md       — workspace instructions`);
   console.log();
   console.log('  Next steps:');
   console.log('    1. Edit .robinrc.yml with your brands and API keys');
-  console.log('    2. robin campaign create "My First Campaign"');
-  console.log('    3. robin job create my-pipeline --template content-pipeline');
-  console.log('    4. robin job schedule my-pipeline');
+  console.log('    2. robin pipeline create my-pipeline --steps "research,write,review,publish"');
+  console.log('    3. robin brief create "My First Task" --pipeline blog-content');
+  console.log('    4. robin brief list --board');
+  console.log('    5. robin steps  (see all available building blocks)');
   console.log();
 }

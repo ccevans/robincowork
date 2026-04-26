@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 
 /**
- * Robin Cowork Job Runner
+ * Robin Cowork Job & Brief Runner
  *
- * Standalone Node script invoked by CLI (`robin job run`) and launchd.
- * Reads YAML job configs from .robin/jobs/<slug>.yml and executes them
- * via the Claude Agent SDK.
+ * Standalone Node script invoked by CLI (`robin job run` or `robin brief run`)
+ * and launchd. Reads YAML configs and executes them via the Claude Agent SDK.
  *
- * Usage: node .robin/runner.mjs --job <slug> [--dry-run]
+ * Usage:
+ *   node .robin/runner.mjs --job <slug> [--dry-run]
+ *   node .robin/runner.mjs --brief <id> [--pipeline <slug>] [--dry-run]
  *
  * Ported from ~/.claude/jobs/job-runner.mjs with the same reliability
  * features: caffeinate-compatible, network preflight, lock acquisition,
@@ -20,7 +21,7 @@ delete process.env.CLAUDECODE;
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { readFile, appendFile, writeFile, mkdir, unlink } from 'fs/promises';
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { execSync } from 'child_process';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -37,51 +38,606 @@ const PROJECT_ROOT = resolve(__dirname, '..');
 
 const jobIdx = process.argv.indexOf('--job');
 const jobSlug = jobIdx !== -1 ? process.argv[jobIdx + 1] : null;
+
+const briefIdx = process.argv.indexOf('--brief');
+const briefId = briefIdx !== -1 ? process.argv[briefIdx + 1] : null;
+
+const pipelineIdx = process.argv.indexOf('--pipeline');
+const pipelineOverride = pipelineIdx !== -1 ? process.argv[pipelineIdx + 1] : null;
+
 const dryRun = process.argv.includes('--dry-run');
 
-if (!jobSlug) {
+if (!jobSlug && !briefId) {
   console.error('Usage: node .robin/runner.mjs --job <slug> [--dry-run]');
+  console.error('       node .robin/runner.mjs --brief <id> [--pipeline <slug>] [--dry-run]');
   process.exit(1);
 }
 
-// ─── Load YAML job config ────────────────────────────────────────────────────
+// ─── Mode dispatch ───────────────────────────────────────────────────────────
 
-const jobConfigPath = join(PROJECT_ROOT, '.robin', 'jobs', `${jobSlug}.yml`);
-let jobConfig;
-
-try {
-  jobConfig = yaml.load(readFileSync(jobConfigPath, 'utf8'));
-} catch (err) {
-  console.error(`Failed to load job config: ${jobConfigPath}`, err.message);
-  process.exit(1);
+if (briefId) {
+  await runBriefMode();
+} else {
+  await runJobMode();
 }
 
-const cfg = jobConfig.config || {};
-const workDir = (cfg.work_dir || PROJECT_ROOT).replace('~', process.env.HOME);
-const workspaceId = cfg.workspace_id || jobSlug;
-const timeoutSecs = cfg.timeout_secs || 3600;
-const totalTimeoutSecs = cfg.total_timeout_secs || timeoutSecs;
-const maxTurns = cfg.max_turns || 100;
-const maxBudgetUsd = cfg.max_budget_usd || 10.0;
-const effort = cfg.effort || 'high';
-const skillFiles = cfg.skill_files || [];
-const allowedTools = cfg.allowed_tools || ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'];
-const skipPreStash = cfg.skip_pre_stash || false;
-const slackChannel = jobConfig.slack?.channel || null;
+// ═══════════════════════════════════════════════════════════════════════════════
+// BRIEF MODE — runs the current pipeline step for a brief
+// ═══════════════════════════════════════════════════════════════════════════════
 
-// ─── Load .robinrc.yml for Slack config ──────────────────────────────────────
+async function runBriefMode() {
+  // Load brief
+  const briefsDir = join(PROJECT_ROOT, '.robin', 'briefs');
+  if (!existsSync(briefsDir)) {
+    console.error(`Briefs directory not found: ${briefsDir}`);
+    process.exit(1);
+  }
 
-let robinConfig = {};
-const rcPath = join(PROJECT_ROOT, '.robinrc.yml');
-if (existsSync(rcPath)) {
+  const { readdirSync } = await import('fs');
+  const briefEntry = readdirSync(briefsDir).find(f => f.startsWith(briefId));
+  if (!briefEntry) {
+    console.error(`Brief ${briefId} not found`);
+    process.exit(1);
+  }
+
+  const briefPath = join(briefsDir, briefEntry, 'brief.yml');
+  let brief;
   try {
-    robinConfig = yaml.load(readFileSync(rcPath, 'utf8')) || {};
-  } catch {}
+    brief = yaml.load(readFileSync(briefPath, 'utf8'));
+  } catch (err) {
+    console.error(`Failed to load brief: ${briefPath}`, err.message);
+    process.exit(1);
+  }
+
+  const pipelineSlug = pipelineOverride || brief.pipeline;
+  if (!pipelineSlug) {
+    console.error(`Brief ${briefId} has no pipeline assigned`);
+    process.exit(1);
+  }
+
+  // Load pipeline
+  const pipelinePath = join(PROJECT_ROOT, '.robin', 'pipelines', `${pipelineSlug}.yml`);
+  let pipeline;
+  try {
+    pipeline = yaml.load(readFileSync(pipelinePath, 'utf8'));
+  } catch (err) {
+    console.error(`Failed to load pipeline: ${pipelinePath}`, err.message);
+    process.exit(1);
+  }
+
+  // Load step registry
+  const stepsModule = await import(join(PROJECT_ROOT, 'lib', 'steps.js'));
+  const STEPS = stepsModule.STEPS;
+
+  // Find current step
+  const currentStage = brief.stage;
+  if (!currentStage) {
+    console.error(`Brief ${briefId} has no current stage`);
+    process.exit(1);
+  }
+
+  const stepDef = STEPS[currentStage];
+  if (!stepDef) {
+    console.error(`Unknown step: ${currentStage}`);
+    process.exit(1);
+  }
+
+  // Find per-step overrides from pipeline
+  const pipelineStep = pipeline.steps.find(s => (s.step || s) === currentStage) || {};
+  const skills = pipelineStep.skills || stepDef.skills;
+  const stepConfig = { ...stepDef.default_config, ...(pipelineStep.config || {}) };
+
+  // Dry-run mode
+  if (dryRun) {
+    console.log(`\n=== DRY RUN: brief ${briefId} ===\n`);
+    console.log(`  Brief:    ${brief.title}`);
+    console.log(`  Pipeline: ${pipelineSlug}`);
+    console.log(`  Stage:    ${currentStage} (${stepDef.name})`);
+    console.log(`  Agent:    ${stepDef.agent}`);
+    console.log(`  Skills:   ${skills.join(', ')}`);
+    console.log(`  Config:   maxTurns=${stepConfig.max_turns}, timeout=${stepConfig.timeout_secs}s, budget=$${stepConfig.max_budget_usd}`);
+
+    // Show pipeline progress
+    const stepSlugs = pipeline.steps.map(s => s.step || s);
+    const currentIdx = stepSlugs.indexOf(currentStage);
+    console.log(`\n  Progress: ${stepSlugs.map((s, i) => i === currentIdx ? `[${s}]` : s).join(' -> ')}`);
+
+    // Check for artifacts from previous steps
+    const briefDir = join(briefsDir, briefEntry);
+    const artifacts = readdirSync(briefDir).filter(f => f !== 'brief.yml');
+    if (artifacts.length > 0) {
+      console.log(`  Artifacts: ${artifacts.join(', ')}`);
+    }
+
+    console.log(`\n  DRY RUN COMPLETE\n`);
+    process.exit(0);
+  }
+
+  // Build prompt
+  const briefDir = join(briefsDir, briefEntry);
+  let prompt = `You are executing the "${currentStage}" step of the "${pipelineSlug}" pipeline.\n\n`;
+  prompt += `## Brief\n`;
+  prompt += `- ID: ${brief.id}\n`;
+  prompt += `- Title: ${brief.title}\n`;
+  prompt += `- Pipeline: ${pipelineSlug}\n`;
+  prompt += `- Current Step: ${currentStage} (${stepDef.name})\n`;
+  prompt += `- Description: ${stepDef.description}\n`;
+
+  if (brief.context) {
+    prompt += `\n## Context\n`;
+    if (brief.context.keywords?.length) prompt += `- Keywords: ${brief.context.keywords.join(', ')}\n`;
+    if (brief.context.target_audience) prompt += `- Target Audience: ${brief.context.target_audience}\n`;
+    if (brief.context.notes) prompt += `- Notes: ${brief.context.notes}\n`;
+  }
+
+  // Include artifacts from previous steps
+  const artifacts = readdirSync(briefDir).filter(f => f !== 'brief.yml');
+  for (const artifact of artifacts) {
+    try {
+      const content = readFileSync(join(briefDir, artifact), 'utf8');
+      if (content.length < 10000) {
+        prompt += `\n## Previous artifact: ${artifact}\n\n${content}\n`;
+      } else {
+        prompt += `\n## Previous artifact: ${artifact} (truncated to first 5000 chars)\n\n${content.substring(0, 5000)}\n`;
+      }
+    } catch {}
+  }
+
+  // Check for step-specific prompt file
+  const stepPromptPath = join(PROJECT_ROOT, '.robin', 'pipelines', 'prompts', `${pipelineSlug}-${currentStage}.md`);
+  if (existsSync(stepPromptPath)) {
+    const stepPrompt = readFileSync(stepPromptPath, 'utf8');
+    prompt += `\n## Step Instructions\n\n${stepPrompt}\n`;
+  }
+
+  prompt += `\n## Your Task\n\nExecute the "${currentStage}" step for this brief. ${stepDef.description}.\n`;
+  prompt += `Save any output artifacts to: ${briefDir}/\n`;
+  prompt += `When complete, provide a summary of what was accomplished.\n`;
+
+  // Build system prompt from skill files
+  const systemParts = [];
+  for (const skill of skills) {
+    const skillPath = join(PROJECT_ROOT, '.robin', 'skills', skill, 'SKILL.md');
+    if (existsSync(skillPath)) {
+      try {
+        const content = readFileSync(skillPath, 'utf8');
+        systemParts.push(`# Skill: ${skill}\n\n${content}`);
+      } catch {}
+    }
+  }
+  const systemPrompt = systemParts.join('\n\n---\n\n');
+
+  // Execute
+  const runName = `brief-${briefId}-${currentStage}`;
+  console.log(`\nBrief ${briefId}: running step "${currentStage}" (${stepDef.name})\n`);
+
+  const result = await runQueryWithRetry({
+    prompt,
+    systemPrompt,
+    timeoutS: stepConfig.timeout_secs,
+    options: {
+      cwd: PROJECT_ROOT,
+      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'WebSearch', 'WebFetch'],
+      permissionMode: 'dontAsk',
+      maxTurns: stepConfig.max_turns,
+      maxBudgetUsd: stepConfig.max_budget_usd,
+      effort: 'high',
+      persistSession: false,
+    },
+  });
+
+  // Log result
+  await mkdir(join(PROJECT_ROOT, '.robin', 'logs'), { recursive: true });
+  await appendFile(
+    join(PROJECT_ROOT, '.robin', 'logs', `briefs.jsonl`),
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      brief: briefId,
+      step: currentStage,
+      pipeline: pipelineSlug,
+      status: result.status,
+      durationMs: result.durationMs,
+      costUsd: result.costUsd,
+      numTurns: result.numTurns,
+    }) + '\n'
+  );
+
+  // On success, advance the brief
+  if (result.status === 'ok') {
+    // Save result summary as artifact
+    if (result.result) {
+      writeFileSync(
+        join(briefDir, `${currentStage}-result.md`),
+        `# ${stepDef.name} Result\n\n${result.result}\n`
+      );
+    }
+
+    // Advance to next step
+    const stepSlugs = pipeline.steps.map(s => s.step || s);
+    const currentIdx = stepSlugs.indexOf(currentStage);
+
+    if (currentIdx >= stepSlugs.length - 1) {
+      brief.stage = null;
+      brief.status = 'done';
+      brief.history = brief.history || [];
+      brief.history.push({ action: 'completed', from: currentStage, at: new Date().toISOString() });
+    } else {
+      const nextStep = stepSlugs[currentIdx + 1];
+      brief.history = brief.history || [];
+      brief.history.push({ action: 'advanced', from: currentStage, to: nextStep, at: new Date().toISOString() });
+      brief.stage = nextStep;
+    }
+
+    brief.updated = new Date().toISOString();
+    writeFileSync(briefPath, yaml.dump(brief, { lineWidth: 120 }));
+
+    console.log(`\nBrief ${briefId}: step "${currentStage}" completed ($${result.costUsd?.toFixed(4)}, ${result.numTurns || '?'} turns)`);
+    if (brief.status === 'done') {
+      console.log(`Brief ${briefId}: COMPLETED all pipeline steps\n`);
+    } else {
+      console.log(`Brief ${briefId}: advanced to "${brief.stage}"\n`);
+    }
+  } else {
+    console.error(`\nBrief ${briefId}: step "${currentStage}" failed (${result.status})`);
+    if (result.result) console.error(`  ${result.result.substring(0, 500)}`);
+    console.log();
+  }
+
+  process.exit(result.status === 'ok' ? 0 : 1);
 }
 
-const slackBotToken = robinConfig.slack?.bot_token || process.env.SLACK_BOT_TOKEN || null;
+// ═══════════════════════════════════════════════════════════════════════════════
+// JOB MODE — original job runner (unchanged logic)
+// ═══════════════════════════════════════════════════════════════════════════════
 
-// ─── Embedded helpers ────────────────────────────────────────────────────────
+async function runJobMode() {
+  // ─── Load YAML job config ──────────────────────────────────────────────
+
+  const jobConfigPath = join(PROJECT_ROOT, '.robin', 'jobs', `${jobSlug}.yml`);
+  let jobConfig;
+
+  try {
+    jobConfig = yaml.load(readFileSync(jobConfigPath, 'utf8'));
+  } catch (err) {
+    console.error(`Failed to load job config: ${jobConfigPath}`, err.message);
+    process.exit(1);
+  }
+
+  const cfg = jobConfig.config || {};
+  const workDir = (cfg.work_dir || PROJECT_ROOT).replace('~', process.env.HOME);
+  const workspaceId = cfg.workspace_id || jobSlug;
+  const timeoutSecs = cfg.timeout_secs || 3600;
+  const totalTimeoutSecs = cfg.total_timeout_secs || timeoutSecs;
+  const maxTurns = cfg.max_turns || 100;
+  const maxBudgetUsd = cfg.max_budget_usd || 10.0;
+  const effort = cfg.effort || 'high';
+  const skillFiles = cfg.skill_files || [];
+  const allowedTools = cfg.allowed_tools || ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'];
+  const skipPreStash = cfg.skip_pre_stash || false;
+  const slackChannel = jobConfig.slack?.channel || null;
+
+  // ─── Load .robinrc.yml for Slack config ────────────────────────────────
+
+  let robinConfig = {};
+  const rcPath = join(PROJECT_ROOT, '.robinrc.yml');
+  if (existsSync(rcPath)) {
+    try {
+      robinConfig = yaml.load(readFileSync(rcPath, 'utf8')) || {};
+    } catch {}
+  }
+
+  const slackBotToken = robinConfig.slack?.bot_token || process.env.SLACK_BOT_TOKEN || null;
+
+  // ─── Dry-run mode ──────────────────────────────────────────────────────
+
+  if (dryRun) {
+    console.log(`\n=== DRY RUN: ${jobSlug} ===\n`);
+    console.log(`  workDir: ${workDir} — ${existsSync(workDir) ? 'EXISTS' : 'MISSING'}`);
+
+    const promptPath = join(PROJECT_ROOT, '.robin', 'jobs', 'prompts', `${jobSlug}.md`);
+    if (existsSync(promptPath)) {
+      const content = readFileSync(promptPath, 'utf8');
+      const firstLines = content.split('\n').slice(0, 3).join('\n');
+      console.log(`  promptFile: prompts/${jobSlug}.md — EXISTS\n    ${firstLines.replace(/\n/g, '\n    ')}`);
+    } else {
+      console.log(`  promptFile: prompts/${jobSlug}.md — MISSING`);
+    }
+
+    console.log(`\n  Config:`);
+    console.log(`    maxTurns: ${maxTurns}`);
+    console.log(`    maxBudgetUsd: $${maxBudgetUsd}`);
+    console.log(`    timeoutSecs: ${timeoutSecs}`);
+    console.log(`    workspaceId: ${workspaceId}`);
+    console.log(`    allowedTools: ${allowedTools.join(', ')}`);
+    console.log(`    skillFiles: ${skillFiles.length ? skillFiles.join(', ') : '(none)'}`);
+    console.log(`    slackChannel: ${slackChannel || '(none)'}`);
+
+    // Lock check
+    const lockResult = await acquireLocks(jobSlug, workspaceId, totalTimeoutSecs);
+    if (lockResult.acquired) {
+      console.log(`  lock: ACQUIRED (releasing immediately)`);
+      await lockResult.release();
+    } else {
+      console.log(`  lock: BLOCKED — ${lockResult.reason}`);
+    }
+
+    // Network preflight
+    try {
+      await fetch('https://api.anthropic.com/', { signal: AbortSignal.timeout(10000) });
+      console.log('  network: OK');
+    } catch {
+      console.log('  network: UNAVAILABLE');
+    }
+
+    console.log(`\n  DRY RUN COMPLETE — would run ${jobSlug} with $${maxBudgetUsd} budget, ${maxTurns} turns\n`);
+    process.exit(0);
+  }
+
+  // ─── Main execution ────────────────────────────────────────────────────
+
+  const startTime = Date.now();
+  let releaseFn = null;
+
+  // Release locks on SIGTERM/SIGINT
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, async () => {
+      console.error(`${jobSlug}: received ${sig}, releasing locks`);
+      if (releaseFn) await releaseFn().catch(() => {});
+      await appendLog(jobSlug, {
+        status: 'killed',
+        stopReason: sig.toLowerCase(),
+        durationMs: Date.now() - startTime,
+        costUsd: 0,
+      }).catch(() => {});
+      process.exit(128 + (sig === 'SIGTERM' ? 15 : 2));
+    });
+  }
+
+  // Hard process timeout
+  const maxSecs = totalTimeoutSecs;
+  const hardTimeoutMs = (maxSecs + 120) * 1000;
+
+  async function forceExit(reason) {
+    console.error(`Hard timeout: ${jobSlug} exceeded limit (${reason}) — force exiting`);
+    await updateState(jobSlug, 'error', 'hard_timeout').catch(() => {});
+    await appendLog(jobSlug, {
+      status: 'timeout',
+      stopReason: 'hard_timeout',
+      durationMs: Date.now() - startTime,
+      costUsd: 0,
+    }).catch(() => {});
+    if (releaseFn) await releaseFn().catch(() => {});
+    process.exit(2);
+  }
+
+  const hardTimeout = setTimeout(() => forceExit(`${maxSecs + 120}s setTimeout`), hardTimeoutMs);
+  hardTimeout.unref();
+
+  const wallClockCheck = setInterval(() => {
+    if (Date.now() - startTime > hardTimeoutMs) {
+      clearInterval(wallClockCheck);
+      forceExit(`${Math.round((Date.now() - startTime) / 1000)}s wall-clock`);
+    }
+  }, 30000);
+  wallClockCheck.unref();
+
+  try {
+    // 1. Acquire locks
+    const lockResult = await acquireLocks(jobSlug, workspaceId, totalTimeoutSecs);
+    if (!lockResult.acquired) {
+      console.log(`Skipped: ${lockResult.reason}`);
+      await appendLog(jobSlug, {
+        status: 'skipped',
+        reason: lockResult.reason,
+        durationMs: Date.now() - startTime,
+      });
+      process.exit(0);
+    }
+    releaseFn = lockResult.release;
+
+    // 2. Network preflight
+    {
+      const maxRetries = 3;
+      let online = false;
+      for (let i = 1; i <= maxRetries; i++) {
+        try {
+          await fetch('https://api.anthropic.com/', { signal: AbortSignal.timeout(10000) });
+          online = true;
+          break;
+        } catch {
+          if (i < maxRetries) await new Promise(r => setTimeout(r, 5000));
+        }
+      }
+      if (!online) {
+        console.error(`Network preflight failed after ${maxRetries} attempts — skipping`);
+        await appendLog(jobSlug, {
+          status: 'skipped',
+          reason: 'network_unavailable',
+          durationMs: Date.now() - startTime,
+        });
+        if (releaseFn) await releaseFn();
+        process.exit(0);
+      }
+    }
+
+    // 3. Pre-run cleanup
+    if (!skipPreStash) {
+      try { execSync('git stash', { cwd: workDir, stdio: 'pipe', timeout: 10000 }); } catch {}
+    }
+
+    // 4. Run the job
+    const systemPrompt = await buildSystemPrompt(skillFiles, workDir);
+    const promptPath = join(PROJECT_ROOT, '.robin', 'jobs', 'prompts', `${jobSlug}.md`);
+    const prompt = await readFile(promptPath, 'utf8');
+
+    const result = await runQueryWithRetry({
+      prompt,
+      systemPrompt,
+      timeoutS: timeoutSecs,
+      options: {
+        cwd: workDir,
+        allowedTools,
+        permissionMode: 'dontAsk',
+        ...(maxTurns ? { maxTurns } : {}),
+        maxBudgetUsd,
+        effort,
+        persistSession: false,
+      },
+    });
+
+    // 5. Classify stop reason
+    const RESOURCE_EXHAUSTED_STATUSES = ['error_max_turns', 'error_max_budget_usd'];
+    const isResourceExhausted = RESOURCE_EXHAUSTED_STATUSES.includes(result.status);
+    const stopReason = result.status === 'ok' ? 'success'
+      : result.status === 'timeout' ? 'timeout'
+      : isResourceExhausted ? 'resource_exhausted'
+      : 'error';
+
+    // 6. Post to Slack
+    const summary = result.result?.substring(0, 2500) || 'No output';
+    const statusLabel = isResourceExhausted ? `${result.status} (needs more turns/budget)` : result.status;
+    const slackMessage = result.status === 'ok'
+      ? `*${jobSlug}* completed ($${result.costUsd?.toFixed(4) || '?'}, ${result.numTurns || '?'} turns, ${Math.round(result.durationMs / 1000)}s)\n\n${summary}`
+      : `*${jobSlug}* ${statusLabel} ($${result.costUsd?.toFixed(4) || '?'}, ${result.numTurns || '?'} turns)\n\n${summary}`;
+
+    const slackResult = await postToSlack(slackBotToken, slackChannel, slackMessage);
+    if (!slackResult.ok && slackChannel) {
+      console.error(`Slack delivery failed: ${slackResult.error}`);
+    }
+
+    // 7. Update state
+    const state = await updateState(jobSlug, result.status === 'ok' ? 'ok' : 'error', stopReason);
+    if (state.shouldAlert && slackChannel) {
+      const alertMsg = state.consecutiveResourceExhausted >= 3
+        ? `:warning: *${jobSlug}* has been resource-exhausted ${state.consecutiveResourceExhausted} times in a row.`
+        : `:warning: *${jobSlug}* has failed ${state.consecutiveErrors} times in a row.`;
+      await postToSlack(slackBotToken, slackChannel, alertMsg);
+    }
+
+    // 8. Log
+    await appendLog(jobSlug, {
+      status: result.status,
+      stopReason,
+      durationMs: result.durationMs,
+      costUsd: result.costUsd,
+      numTurns: result.numTurns,
+      usage: result.usage,
+      slackDelivered: slackResult.ok,
+      resultPreview: result.result?.substring(0, 500),
+    });
+
+    console.log(`Job ${jobSlug} finished: ${result.status} (${Math.round(result.durationMs / 1000)}s, $${result.costUsd?.toFixed(4)})`);
+    process.exit(result.status === 'ok' ? 0 : 1);
+
+  } catch (err) {
+    console.error(`Fatal error in ${jobSlug}:`, err);
+    await appendLog(jobSlug, { status: 'fatal', error: err.message, durationMs: Date.now() - startTime }).catch(() => {});
+    await updateState(jobSlug, 'error').catch(() => {});
+    await postToSlack(slackBotToken, slackChannel, `*${jobSlug}* fatal error: ${err.message}`).catch(() => {});
+    process.exit(1);
+  } finally {
+    if (releaseFn) await releaseFn();
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SHARED HELPERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// -- Query with retry --
+
+async function runQueryWithRetry({ prompt, systemPrompt, options, timeoutS }) {
+  const maxAttempts = 2;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutS * 1000);
+    const startTime = Date.now();
+    let resultMessage = null;
+
+    try {
+      for await (const message of query({
+        prompt,
+        options: {
+          ...options,
+          abortController: controller,
+          systemPrompt: systemPrompt
+            ? { type: 'preset', preset: 'claude_code', append: systemPrompt }
+            : { type: 'preset', preset: 'claude_code' },
+        },
+      })) {
+        if (message.type === 'result') {
+          resultMessage = message;
+        }
+      }
+    } catch (err) {
+      if (err.name === 'AbortError' || controller.signal.aborted) {
+        return {
+          status: 'timeout',
+          result: `Timed out after ${timeoutS}s`,
+          usage: null,
+          durationMs: Date.now() - startTime,
+          costUsd: 0,
+        };
+      }
+
+      const elapsed = Date.now() - startTime;
+      if (attempt < maxAttempts && elapsed < 15000) {
+        console.error(`Attempt ${attempt} crashed in ${elapsed}ms: ${err.message} — retrying in 10s`);
+        clearTimeout(timeout);
+        await new Promise(r => setTimeout(r, 10000));
+        continue;
+      }
+
+      return {
+        status: 'error',
+        result: err.message,
+        usage: null,
+        durationMs: Date.now() - startTime,
+        costUsd: 0,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!resultMessage) {
+      const elapsed = Date.now() - startTime;
+      if (attempt < maxAttempts && elapsed < 15000) {
+        console.error(`Attempt ${attempt}: no result message after ${elapsed}ms — retrying in 10s`);
+        await new Promise(r => setTimeout(r, 10000));
+        continue;
+      }
+      return {
+        status: 'error',
+        result: 'No result message received',
+        usage: null,
+        durationMs: Date.now() - startTime,
+        costUsd: 0,
+      };
+    }
+
+    const isInstantCrash = resultMessage.subtype !== 'success'
+      && (resultMessage.total_cost_usd || 0) === 0
+      && (resultMessage.duration_ms || 0) < 15000;
+
+    if (attempt < maxAttempts && isInstantCrash) {
+      console.error(`Attempt ${attempt}: SDK returned instant failure (${resultMessage.subtype}, ${resultMessage.duration_ms}ms) — retrying in 10s`);
+      await new Promise(r => setTimeout(r, 10000));
+      continue;
+    }
+
+    return {
+      status: resultMessage.subtype === 'success' ? 'ok' : resultMessage.subtype,
+      result: resultMessage.subtype === 'success'
+        ? resultMessage.result
+        : (resultMessage.errors?.join('; ') || 'Unknown error'),
+      usage: resultMessage.usage,
+      durationMs: resultMessage.duration_ms,
+      costUsd: resultMessage.total_cost_usd,
+      numTurns: resultMessage.num_turns,
+    };
+  }
+}
 
 // -- Lock --
 
@@ -159,35 +715,22 @@ async function acquireLocks(jobName, wsId, timeoutS) {
 
 // -- Slack --
 
-async function postToSlack(channel, text) {
-  if (!slackBotToken || !channel) {
-    return { ok: false, error: 'Slack not configured' };
-  }
+async function postToSlack(token, channel, text) {
+  if (!token || !channel) return { ok: false, error: 'Slack not configured' };
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const response = await fetch('https://slack.com/api/chat.postMessage', {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${slackBotToken}`,
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ channel, text }),
       });
       const data = await response.json();
       if (data.ok) return { ok: true };
-      if (attempt === 0) {
-        console.error(`Slack delivery failed (attempt 1): ${data.error}`);
-        await new Promise(r => setTimeout(r, 5000));
-        continue;
-      }
+      if (attempt === 0) { await new Promise(r => setTimeout(r, 5000)); continue; }
       return { ok: false, error: data.error };
     } catch (err) {
-      if (attempt === 0) {
-        console.error(`Slack request failed (attempt 1): ${err.message}`);
-        await new Promise(r => setTimeout(r, 5000));
-        continue;
-      }
+      if (attempt === 0) { await new Promise(r => setTimeout(r, 5000)); continue; }
       return { ok: false, error: err.message };
     }
   }
@@ -197,13 +740,9 @@ async function postToSlack(channel, text) {
 
 const STATE_DIR = join(PROJECT_ROOT, '.robin', 'state');
 
-function statePath(name) {
-  return join(STATE_DIR, `${name}.json`);
-}
-
 async function readState(name) {
   try {
-    return JSON.parse(await readFile(statePath(name), 'utf8'));
+    return JSON.parse(await readFile(join(STATE_DIR, `${name}.json`), 'utf8'));
   } catch {
     return { lastRunAt: null, lastStatus: null, consecutiveErrors: 0, consecutiveResourceExhausted: 0 };
   }
@@ -225,11 +764,8 @@ async function updateState(name, status, stopReason = status) {
     consecutiveResourceExhausted,
   };
 
-  await writeFile(statePath(name), JSON.stringify(state, null, 2));
-  return {
-    ...state,
-    shouldAlert: consecutiveErrors >= 3 || consecutiveResourceExhausted >= 3,
-  };
+  await writeFile(join(STATE_DIR, `${name}.json`), JSON.stringify(state, null, 2));
+  return { ...state, shouldAlert: consecutiveErrors >= 3 || consecutiveResourceExhausted >= 3 };
 }
 
 // -- Logger --
@@ -243,7 +779,7 @@ async function appendLog(name, entry) {
   await appendFile(logPath, line + '\n');
 }
 
-// ─── Build system prompt from skill files ────────────────────────────────────
+// -- System prompt builder --
 
 async function buildSystemPrompt(files, baseDir) {
   const parts = [];
@@ -258,338 +794,4 @@ async function buildSystemPrompt(files, baseDir) {
     }
   }
   return parts.join('\n\n---\n\n');
-}
-
-// ─── Read prompt file ────────────────────────────────────────────────────────
-
-async function readPromptFile() {
-  const promptPath = join(PROJECT_ROOT, '.robin', 'jobs', 'prompts', `${jobSlug}.md`);
-  return readFile(promptPath, 'utf8');
-}
-
-// ─── Pre-run cleanup ─────────────────────────────────────────────────────────
-
-function preRunCleanup(dir) {
-  try {
-    execSync('git stash', { cwd: dir, stdio: 'pipe', timeout: 10000 });
-  } catch {}
-}
-
-// ─── Run a single Claude query with retry on instant crash ───────────────────
-
-async function runQuery({ prompt, systemPrompt, options, timeoutS }) {
-  const maxAttempts = 2;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutS * 1000);
-    const startTime = Date.now();
-    let resultMessage = null;
-
-    try {
-      for await (const message of query({
-        prompt,
-        options: {
-          ...options,
-          abortController: controller,
-          systemPrompt: systemPrompt
-            ? { type: 'preset', preset: 'claude_code', append: systemPrompt }
-            : { type: 'preset', preset: 'claude_code' },
-        },
-      })) {
-        if (message.type === 'result') {
-          resultMessage = message;
-        }
-      }
-    } catch (err) {
-      if (err.name === 'AbortError' || controller.signal.aborted) {
-        return {
-          status: 'timeout',
-          result: `Job timed out after ${timeoutS}s`,
-          usage: null,
-          durationMs: Date.now() - startTime,
-          costUsd: 0,
-        };
-      }
-
-      const elapsed = Date.now() - startTime;
-      if (attempt < maxAttempts && elapsed < 15000) {
-        console.error(`Attempt ${attempt} crashed in ${elapsed}ms: ${err.message} — retrying in 10s`);
-        clearTimeout(timeout);
-        await new Promise(r => setTimeout(r, 10000));
-        continue;
-      }
-
-      return {
-        status: 'error',
-        result: err.message,
-        usage: null,
-        durationMs: Date.now() - startTime,
-        costUsd: 0,
-      };
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if (!resultMessage) {
-      const elapsed = Date.now() - startTime;
-      if (attempt < maxAttempts && elapsed < 15000) {
-        console.error(`Attempt ${attempt}: no result message after ${elapsed}ms — retrying in 10s`);
-        await new Promise(r => setTimeout(r, 10000));
-        continue;
-      }
-      return {
-        status: 'error',
-        result: 'No result message received',
-        usage: null,
-        durationMs: Date.now() - startTime,
-        costUsd: 0,
-      };
-    }
-
-    // Check for instant crash from SDK
-    const isInstantCrash = resultMessage.subtype !== 'success'
-      && (resultMessage.total_cost_usd || 0) === 0
-      && (resultMessage.duration_ms || 0) < 15000;
-
-    if (attempt < maxAttempts && isInstantCrash) {
-      console.error(`Attempt ${attempt}: SDK returned instant failure (${resultMessage.subtype}, ${resultMessage.duration_ms}ms) — retrying in 10s`);
-      await new Promise(r => setTimeout(r, 10000));
-      continue;
-    }
-
-    return {
-      status: resultMessage.subtype === 'success' ? 'ok' : resultMessage.subtype,
-      result: resultMessage.subtype === 'success'
-        ? resultMessage.result
-        : (resultMessage.errors?.join('; ') || 'Unknown error'),
-      usage: resultMessage.usage,
-      durationMs: resultMessage.duration_ms,
-      costUsd: resultMessage.total_cost_usd,
-      numTurns: resultMessage.num_turns,
-    };
-  }
-}
-
-// ─── Dry-run mode ────────────────────────────────────────────────────────────
-
-if (dryRun) {
-  console.log(`\n=== DRY RUN: ${jobSlug} ===\n`);
-  console.log(`  workDir: ${workDir} — ${existsSync(workDir) ? 'EXISTS' : 'MISSING'}`);
-
-  const promptPath = join(PROJECT_ROOT, '.robin', 'jobs', 'prompts', `${jobSlug}.md`);
-  if (existsSync(promptPath)) {
-    const content = readFileSync(promptPath, 'utf8');
-    const firstLines = content.split('\n').slice(0, 3).join('\n');
-    console.log(`  promptFile: prompts/${jobSlug}.md — EXISTS\n    ${firstLines.replace(/\n/g, '\n    ')}`);
-  } else {
-    console.log(`  promptFile: prompts/${jobSlug}.md — MISSING`);
-  }
-
-  console.log(`\n  Config:`);
-  console.log(`    maxTurns: ${maxTurns}`);
-  console.log(`    maxBudgetUsd: $${maxBudgetUsd}`);
-  console.log(`    timeoutSecs: ${timeoutSecs}`);
-  console.log(`    workspaceId: ${workspaceId}`);
-  console.log(`    allowedTools: ${allowedTools.join(', ')}`);
-  console.log(`    skillFiles: ${skillFiles.length ? skillFiles.join(', ') : '(none)'}`);
-  console.log(`    slackChannel: ${slackChannel || '(none)'}`);
-
-  // Lock check
-  const lockResult = await acquireLocks(jobSlug, workspaceId, totalTimeoutSecs);
-  if (lockResult.acquired) {
-    console.log(`  lock: ACQUIRED (releasing immediately)`);
-    await lockResult.release();
-  } else {
-    console.log(`  lock: BLOCKED — ${lockResult.reason}`);
-  }
-
-  // Network preflight
-  try {
-    await fetch('https://api.anthropic.com/', { signal: AbortSignal.timeout(10000) });
-    console.log('  network: OK');
-  } catch {
-    console.log('  network: UNAVAILABLE');
-  }
-
-  console.log(`\n  DRY RUN COMPLETE — would run ${jobSlug} with $${maxBudgetUsd} budget, ${maxTurns} turns\n`);
-  process.exit(0);
-}
-
-// ─── Main execution ──────────────────────────────────────────────────────────
-
-const startTime = Date.now();
-let releaseFn = null;
-
-// Release locks on SIGTERM/SIGINT
-for (const sig of ['SIGTERM', 'SIGINT']) {
-  process.on(sig, async () => {
-    console.error(`${jobSlug}: received ${sig}, releasing locks`);
-    if (releaseFn) await releaseFn().catch(() => {});
-    await appendLog(jobSlug, {
-      status: 'killed',
-      stopReason: sig.toLowerCase(),
-      durationMs: Date.now() - startTime,
-      costUsd: 0,
-    }).catch(() => {});
-    process.exit(128 + (sig === 'SIGTERM' ? 15 : 2));
-  });
-}
-
-// Hard process timeout — safety net
-const maxSecs = totalTimeoutSecs;
-const hardTimeoutMs = (maxSecs + 120) * 1000;
-
-async function forceExit(reason) {
-  console.error(`Hard timeout: ${jobSlug} exceeded limit (${reason}) — force exiting`);
-  await updateState(jobSlug, 'error', 'hard_timeout').catch(() => {});
-  await appendLog(jobSlug, {
-    status: 'timeout',
-    stopReason: 'hard_timeout',
-    durationMs: Date.now() - startTime,
-    costUsd: 0,
-  }).catch(() => {});
-  if (releaseFn) await releaseFn().catch(() => {});
-  process.exit(2);
-}
-
-const hardTimeout = setTimeout(() => forceExit(`${maxSecs + 120}s setTimeout`), hardTimeoutMs);
-hardTimeout.unref();
-
-// Polling fallback: check wall-clock every 30s (survives macOS sleep suspension)
-const wallClockCheck = setInterval(() => {
-  if (Date.now() - startTime > hardTimeoutMs) {
-    clearInterval(wallClockCheck);
-    forceExit(`${Math.round((Date.now() - startTime) / 1000)}s wall-clock`);
-  }
-}, 30000);
-wallClockCheck.unref();
-
-try {
-  // 1. Acquire locks
-  const lockResult = await acquireLocks(jobSlug, workspaceId, totalTimeoutSecs);
-  if (!lockResult.acquired) {
-    console.log(`Skipped: ${lockResult.reason}`);
-    await appendLog(jobSlug, {
-      status: 'skipped',
-      reason: lockResult.reason,
-      durationMs: Date.now() - startTime,
-    });
-    process.exit(0);
-  }
-  releaseFn = lockResult.release;
-
-  // 2. Network preflight — fail fast if offline
-  {
-    const maxRetries = 3;
-    let online = false;
-    for (let i = 1; i <= maxRetries; i++) {
-      try {
-        await fetch('https://api.anthropic.com/', { signal: AbortSignal.timeout(10000) });
-        online = true;
-        break;
-      } catch {
-        if (i < maxRetries) await new Promise(r => setTimeout(r, 5000));
-      }
-    }
-    if (!online) {
-      console.error(`Network preflight failed after ${maxRetries} attempts — skipping`);
-      await appendLog(jobSlug, {
-        status: 'skipped',
-        reason: 'network_unavailable',
-        durationMs: Date.now() - startTime,
-      });
-      if (releaseFn) await releaseFn();
-      process.exit(0);
-    }
-  }
-
-  // 3. Pre-run cleanup
-  if (!skipPreStash) {
-    preRunCleanup(workDir);
-  }
-
-  // 4. Run the job
-  const systemPrompt = await buildSystemPrompt(skillFiles, workDir);
-  const prompt = await readPromptFile();
-
-  const result = await runQuery({
-    prompt,
-    systemPrompt,
-    timeoutS: timeoutSecs,
-    options: {
-      cwd: workDir,
-      allowedTools,
-      permissionMode: 'dontAsk',
-      ...(maxTurns ? { maxTurns } : {}),
-      maxBudgetUsd,
-      effort,
-      persistSession: false,
-    },
-  });
-
-  // 5. Classify stop reason
-  const RESOURCE_EXHAUSTED_STATUSES = ['error_max_turns', 'error_max_budget_usd'];
-  const isResourceExhausted = RESOURCE_EXHAUSTED_STATUSES.includes(result.status);
-  const stopReason = result.status === 'ok' ? 'success'
-    : result.status === 'timeout' ? 'timeout'
-    : isResourceExhausted ? 'resource_exhausted'
-    : 'error';
-
-  // 6. Post to Slack
-  const summary = result.result?.substring(0, 2500) || 'No output';
-  const statusLabel = isResourceExhausted ? `${result.status} (needs more turns/budget)` : result.status;
-  const slackMessage = result.status === 'ok'
-    ? `*${jobSlug}* completed ($${result.costUsd?.toFixed(4) || '?'}, ${result.numTurns || '?'} turns, ${Math.round(result.durationMs / 1000)}s)\n\n${summary}`
-    : `*${jobSlug}* ${statusLabel} ($${result.costUsd?.toFixed(4) || '?'}, ${result.numTurns || '?'} turns)\n\n${summary}`;
-
-  const slackResult = await postToSlack(slackChannel, slackMessage);
-  if (!slackResult.ok && slackChannel) {
-    console.error(`Slack delivery failed: ${slackResult.error}`);
-  }
-
-  // 7. Update state
-  const state = await updateState(jobSlug, result.status === 'ok' ? 'ok' : 'error', stopReason);
-  if (state.shouldAlert && slackChannel) {
-    const alertMsg = state.consecutiveResourceExhausted >= 3
-      ? `:warning: *${jobSlug}* has been resource-exhausted ${state.consecutiveResourceExhausted} times in a row. Consider raising maxTurns or maxBudgetUsd.`
-      : `:warning: *${jobSlug}* has failed ${state.consecutiveErrors} times in a row. Last error: ${result.result?.substring(0, 300)}`;
-    await postToSlack(slackChannel, alertMsg);
-  }
-
-  // 8. Log
-  await appendLog(jobSlug, {
-    status: result.status,
-    stopReason,
-    durationMs: result.durationMs,
-    costUsd: result.costUsd,
-    numTurns: result.numTurns,
-    usage: result.usage,
-    slackDelivered: slackResult.ok,
-    resultPreview: result.result?.substring(0, 500),
-  });
-
-  console.log(`Job ${jobSlug} finished: ${result.status} (${Math.round(result.durationMs / 1000)}s, $${result.costUsd?.toFixed(4)})`);
-  process.exit(result.status === 'ok' ? 0 : 1);
-
-} catch (err) {
-  console.error(`Fatal error in ${jobSlug}:`, err);
-
-  await appendLog(jobSlug, {
-    status: 'fatal',
-    error: err.message,
-    durationMs: Date.now() - startTime,
-  }).catch(() => {});
-
-  await updateState(jobSlug, 'error').catch(() => {});
-  await postToSlack(slackChannel,
-    `*${jobSlug}* fatal error: ${err.message}`
-  ).catch(() => {});
-
-  process.exit(1);
-
-} finally {
-  if (releaseFn) {
-    await releaseFn();
-  }
 }
