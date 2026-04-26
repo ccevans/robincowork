@@ -1,0 +1,11 @@
+{
+  "name": "generic",
+  "description": "Default stack with base skills and pipelines. No domain-specific additions.",
+  "brands": [],
+  "channels": ["blog", "email", "social"],
+  "pipelines": [],
+  "skills": {},
+  "agents": {},
+  "templates": {},
+  "config_overrides": {}
+}

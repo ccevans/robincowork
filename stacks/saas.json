@@ -1,0 +1,37 @@
+{
+  "name": "saas",
+  "description": "SaaS content marketing stack for product launches, feature announcements, comparison pages, and developer documentation SEO.",
+  "brands": [],
+  "channels": ["blog", "email", "social", "landing-page"],
+  "pipelines": [
+    "product-launch",
+    "feature-announcement"
+  ],
+  "skills": {
+    "content-writing": "saas/skills/content-writing/SKILL.md",
+    "seo-audit": "saas/skills/seo-audit/SKILL.md"
+  },
+  "agents": {
+    "robin-writer": {
+      "skills": ["content-writing"],
+      "config": { "max_turns": 80, "timeout_secs": 3600, "max_budget_usd": 10.0 }
+    }
+  },
+  "templates": {
+    "job-product-launch": {
+      "name": "Product Launch Pipeline",
+      "description": "Research market, write launch content, design assets, review, publish",
+      "schedule": "manual",
+      "config": { "max_turns": 200, "max_budget_usd": 30, "timeout_secs": 7200 }
+    },
+    "job-feature-announcement": {
+      "name": "Feature Announcement",
+      "description": "Write feature announcement, review, publish, send email",
+      "schedule": "manual",
+      "config": { "max_turns": 60, "max_budget_usd": 8, "timeout_secs": 2400 }
+    }
+  },
+  "config_overrides": {
+    "channels": ["blog", "email", "social", "landing-page"]
+  }
+}

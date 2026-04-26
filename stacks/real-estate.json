@@ -1,0 +1,63 @@
+{
+  "name": "real-estate",
+  "description": "Real estate content marketing, local directories, lead generation, and homeowner education. Battle-tested skills with detailed procedures for guide writing, directory expansion, SEO auditing, and visual design.",
+  "brands": ["robinflow", "robinoffer", "listrobin"],
+  "channels": ["blog", "email", "social", "directory"],
+  "pipelines": [
+    "guide-builder",
+    "directory-expansion",
+    "news-pipeline"
+  ],
+  "skills": {
+    "content-writing": "real-estate/skills/content-writing/SKILL.md",
+    "research-methodology": "real-estate/skills/research-methodology/SKILL.md",
+    "page-building": "real-estate/skills/page-building/SKILL.md",
+    "visual-design": "real-estate/skills/visual-design/SKILL.md",
+    "quality-engineering": "real-estate/skills/quality-engineering/SKILL.md",
+    "editorial-review": "real-estate/skills/editorial-review/SKILL.md",
+    "seo-audit": "real-estate/skills/seo-audit/SKILL.md",
+    "web-scraping": "real-estate/skills/web-scraping/SKILL.md"
+  },
+  "agents": {
+    "robin-writer": {
+      "skills": ["content-writing"],
+      "config": { "max_turns": 100, "timeout_secs": 5400, "max_budget_usd": 15.0 }
+    },
+    "robin-builder": {
+      "skills": ["page-building", "quality-engineering"],
+      "config": { "max_turns": 150, "timeout_secs": 7200, "max_budget_usd": 20.0 }
+    },
+    "robin-designer": {
+      "skills": ["visual-design"],
+      "config": { "max_turns": 50, "timeout_secs": 2400, "max_budget_usd": 8.0 }
+    }
+  },
+  "templates": {
+    "job-guide-pipeline": {
+      "name": "Guide Builder",
+      "description": "Research, write, design, and publish real estate guides",
+      "schedule": "daily 2am",
+      "config": { "max_turns": 250, "max_budget_usd": 40, "timeout_secs": 9000 }
+    },
+    "job-directory-expansion": {
+      "name": "Directory Expansion",
+      "description": "Research and build local resource directory pages",
+      "schedule": "daily 2:30am",
+      "config": { "max_turns": 500, "max_budget_usd": 55, "timeout_secs": 10800 }
+    },
+    "job-news-monitor": {
+      "name": "News Monitor",
+      "description": "Monitor real estate news and publish timely articles",
+      "schedule": "daily 6am",
+      "config": { "max_turns": 60, "max_budget_usd": 10, "timeout_secs": 3600 }
+    }
+  },
+  "config_overrides": {
+    "channels": ["blog", "email", "social", "directory"],
+    "agents": {
+      "max_budget_usd": 15.0,
+      "max_turns": 150,
+      "timeout_secs": 5400
+    }
+  }
+}

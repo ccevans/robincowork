@@ -1,0 +1,25 @@
+{
+  "name": "agency",
+  "description": "Marketing agency stack for managing multiple client brands, white-label content, and client onboarding workflows.",
+  "brands": [],
+  "channels": ["blog", "email", "social", "landing-page"],
+  "pipelines": [
+    "client-onboarding"
+  ],
+  "skills": {
+    "content-writing": "agency/skills/content-writing/SKILL.md",
+    "editorial-review": "agency/skills/editorial-review/SKILL.md"
+  },
+  "agents": {},
+  "templates": {
+    "job-client-onboarding": {
+      "name": "Client Onboarding",
+      "description": "Research client brand, write initial content, design templates, review",
+      "schedule": "manual",
+      "config": { "max_turns": 150, "max_budget_usd": 25, "timeout_secs": 5400 }
+    }
+  },
+  "config_overrides": {
+    "channels": ["blog", "email", "social", "landing-page"]
+  }
+}

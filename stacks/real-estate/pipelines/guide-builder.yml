@@ -1,0 +1,43 @@
+name: Guide Builder
+slug: guide-builder
+description: >
+  Full-pipeline workflow for creating real estate guides — city selling guides,
+  topic guides (cash offers, timing, foreclosure), and regional guides.
+  Orchestrates research, writing, design, SEO, editorial review, and publishing
+  across 6 phases.
+steps:
+  - step: research
+    skills: [research-methodology]
+    config:
+      max_turns: 50
+      timeout_secs: 2400
+      max_budget_usd: 8.0
+  - step: write
+    skills: [content-writing]
+    config:
+      max_turns: 100
+      timeout_secs: 5400
+      max_budget_usd: 15.0
+  - step: design
+    skills: [visual-design]
+    config:
+      max_turns: 50
+      timeout_secs: 2400
+      max_budget_usd: 8.0
+  - step: seo-review
+    skills: [seo-audit]
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: review
+    skills: [editorial-review]
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: publish
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0

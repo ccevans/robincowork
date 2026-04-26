@@ -7,7 +7,11 @@ Robin Cowork is an open-source npm CLI that turns Claude Code into a marketing a
 ## Quick Start
 
 ```bash
-npx robincowork init
+npx robincowork init                      # Generic — base skills, no domain-specific additions
+npx robincowork init --stack real-estate   # Real estate content + directories + lead gen
+npx robincowork init --stack saas          # SaaS content marketing + product launches
+npx robincowork init --stack ecommerce     # Product marketing + ads + social
+npx robincowork init --stack agency        # Multi-client marketing agency
 ```
 
 This scaffolds your project with:
@@ -176,6 +180,59 @@ steps:
       - agent: robin-reviewer
         skills: [content-writing]
 ```
+
+## Stacks
+
+Stacks are preset bundles that layer domain-specific skills, pipelines, and agents on top of the generic base during `robin init`. They replace generic skill stubs with battle-tested procedures.
+
+```bash
+robin init --stack real-estate    # Real estate content + directories + lead gen
+robin init --stack saas           # SaaS content marketing + product launches
+robin init --stack ecommerce      # Product marketing + ads + social
+robin init --stack agency         # Multi-client marketing agency
+robin init                        # Generic (no domain-specific skills)
+```
+
+### What Stacks Include
+
+| Stack | Skills Upgraded | Extra Pipelines | Extra Templates |
+|-------|----------------|-----------------|-----------------|
+| **real-estate** | content-writing, research-methodology, page-building, visual-design, quality-engineering, editorial-review, seo-audit, web-scraping | guide-builder, directory-expansion, news-pipeline | guide-pipeline, directory-expansion, news-monitor |
+| **saas** | content-writing, seo-audit | product-launch, feature-announcement | product-launch, feature-announcement |
+| **ecommerce** | content-writing, seo-audit, visual-design | product-catalog, ad-campaign | product-catalog |
+| **agency** | content-writing, editorial-review | client-onboarding | client-onboarding |
+| **generic** | (base stubs) | (none) | (none) |
+
+### Stack Structure
+
+```
+stacks/
+  generic.json              Metadata only, uses base skills
+  real-estate.json           Metadata + overrides
+  real-estate/
+    skills/
+      content-writing/SKILL.md
+      research-methodology/SKILL.md
+      ...
+    pipelines/
+      guide-builder.yml
+      directory-expansion.yml
+      news-pipeline.yml
+  saas.json
+  saas/
+    skills/...
+    pipelines/...
+  ecommerce.json
+  ecommerce/
+    skills/...
+    pipelines/...
+  agency.json
+  agency/
+    skills/...
+    pipelines/...
+```
+
+Stacks overlay on top of the generic base — they replace the generic skill stubs with domain-specific knowledge files, add extra pipelines, and apply config overrides to `.robinrc.yml`.
 
 ## How It Works
 

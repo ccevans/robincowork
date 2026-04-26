@@ -1,0 +1,27 @@
+name: Feature Announcement
+slug: feature-announcement
+description: >
+  Quick-turn pipeline for announcing new features. Write the announcement,
+  review for accuracy, publish to blog, and send email notification.
+steps:
+  - step: write
+    skills: [content-writing]
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: review
+    config:
+      max_turns: 30
+      timeout_secs: 1200
+      max_budget_usd: 3.0
+  - step: publish
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0
+  - step: send
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0

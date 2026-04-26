@@ -1,0 +1,32 @@
+name: Product Launch
+slug: product-launch
+description: >
+  End-to-end product launch pipeline. Research market positioning, write launch
+  content (blog post, feature page, email), design assets, review, and publish.
+steps:
+  - step: research
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: write
+    skills: [content-writing]
+    config:
+      max_turns: 80
+      timeout_secs: 3600
+      max_budget_usd: 10.0
+  - step: design
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: review
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: publish
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0

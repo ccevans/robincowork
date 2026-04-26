@@ -1,0 +1,36 @@
+name: Directory Expansion
+slug: directory-expansion
+description: >
+  Expand local resource directories city by city. Research verified local
+  resources (government offices, attorneys, legal aid, community orgs),
+  create resource files, run QE validation, SEO review, and commit.
+steps:
+  - step: research
+    skills: [research-methodology, web-scraping]
+    config:
+      max_turns: 80
+      timeout_secs: 3600
+      max_budget_usd: 12.0
+  - step: build
+    skills: [page-building]
+    config:
+      max_turns: 100
+      timeout_secs: 3600
+      max_budget_usd: 12.0
+  - step: qe
+    skills: [quality-engineering]
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: seo-review
+    skills: [seo-audit]
+    config:
+      max_turns: 30
+      timeout_secs: 1200
+      max_budget_usd: 3.0
+  - step: publish
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0

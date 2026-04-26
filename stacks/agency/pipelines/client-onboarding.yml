@@ -1,0 +1,29 @@
+name: Client Onboarding
+slug: client-onboarding
+description: >
+  Onboard a new agency client. Research their brand and market, write initial
+  content (voice audit, content gap analysis, first blog post), design templates,
+  and review for brand compliance.
+steps:
+  - step: research
+    config:
+      max_turns: 50
+      timeout_secs: 2400
+      max_budget_usd: 8.0
+  - step: write
+    skills: [content-writing]
+    config:
+      max_turns: 80
+      timeout_secs: 3600
+      max_budget_usd: 10.0
+  - step: design
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: review
+    skills: [editorial-review]
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0

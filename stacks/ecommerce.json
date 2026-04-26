@@ -1,0 +1,27 @@
+{
+  "name": "ecommerce",
+  "description": "Ecommerce product marketing stack for product descriptions, ad copy, product photography guidelines, and social commerce content.",
+  "brands": [],
+  "channels": ["blog", "email", "social", "product-page", "ads"],
+  "pipelines": [
+    "product-catalog",
+    "ad-campaign"
+  ],
+  "skills": {
+    "content-writing": "ecommerce/skills/content-writing/SKILL.md",
+    "seo-audit": "ecommerce/skills/seo-audit/SKILL.md",
+    "visual-design": "ecommerce/skills/visual-design/SKILL.md"
+  },
+  "agents": {},
+  "templates": {
+    "job-product-catalog": {
+      "name": "Product Catalog Pipeline",
+      "description": "Write product descriptions, optimize for search, generate ad copy",
+      "schedule": "daily 3am",
+      "config": { "max_turns": 100, "max_budget_usd": 15, "timeout_secs": 3600 }
+    }
+  },
+  "config_overrides": {
+    "channels": ["blog", "email", "social", "product-page", "ads"]
+  }
+}

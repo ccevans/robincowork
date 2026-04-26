@@ -1,0 +1,30 @@
+name: News Pipeline
+slug: news-pipeline
+description: >
+  Monitor real estate news, write timely articles, review, and publish
+  with a post-hook for deployment.
+steps:
+  - step: research
+    skills: [research-methodology]
+    config:
+      max_turns: 30
+      timeout_secs: 1200
+      max_budget_usd: 4.0
+  - step: write
+    skills: [content-writing]
+    config:
+      max_turns: 60
+      timeout_secs: 3600
+      max_budget_usd: 8.0
+  - step: seo-review
+    skills: [seo-audit]
+    config:
+      max_turns: 30
+      timeout_secs: 1200
+      max_budget_usd: 3.0
+  - step: publish
+    post_hook: scripts/publish.sh
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0

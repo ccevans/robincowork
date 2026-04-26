@@ -1,10 +1,12 @@
-import { mkdirSync, writeFileSync, existsSync } from 'fs';
-import { join } from 'path';
+import { mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, cpSync } from 'fs';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
 import yaml from 'js-yaml';
 import { ROBIN_DIR, CONFIG_FILE } from '../lib/config.js';
 import { STEPS, CATEGORIES } from '../lib/steps.js';
 import { STARTER_PIPELINES } from '../lib/pipelines.js';
 import { STARTER_CHANNELS } from '../lib/channels.js';
+import { loadStack, listAvailableStacks, STACKS_DIR } from '../lib/stacks.js';
 
 export async function init(opts = {}) {
   const root = process.cwd();
@@ -14,7 +16,17 @@ export async function init(opts = {}) {
     return;
   }
 
+  const stackName = opts.stack || 'generic';
+  const stack = loadStack(stackName);
+  if (!stack) {
+    console.error(`  Unknown stack: "${stackName}". Available: ${listAvailableStacks().join(', ')}`);
+    return;
+  }
+
   console.log('\n  Robin Cowork — composable AI marketing pipelines\n');
+  if (stackName !== 'generic') {
+    console.log(`  Stack: ${stack.name} — ${stack.description}\n`);
+  }
 
   // ── Directory structure ────────────────────────────────────────────────
   const dirs = [
@@ -44,9 +56,10 @@ export async function init(opts = {}) {
   // ── .robinrc.yml ────────────────────────────────────────────────────────
   const config = {
     project: root.split('/').pop(),
+    stack: stackName,
     robin_dir: ROBIN_DIR,
-    brands: ['# Add your brands here (e.g., robinflow, robinoffer)'],
-    channels: ['blog', 'email', 'social', 'directory'],
+    brands: stack.brands.length ? stack.brands : ['# Add your brands here (e.g., robinflow, robinoffer)'],
+    channels: stack.channels.length ? stack.channels : ['blog', 'email', 'social', 'directory'],
     slack: {
       enabled: false,
       bot_token: '# xoxb-your-token',
@@ -66,6 +79,7 @@ export async function init(opts = {}) {
       max_budget_usd: 10.0,
       max_turns: 100,
       timeout_secs: 3600,
+      ...(stack.config_overrides?.agents || {}),
     },
     api: {
       base_url: '# https://your-api.example.com',
@@ -95,7 +109,7 @@ export async function init(opts = {}) {
   // ── Agent definitions (one per step agent) ────────────────────────────
   const agentsDone = new Set();
   for (const [slug, step] of Object.entries(STEPS)) {
-    if (agentsDone.has(step.agent)) continue;
+    if (!step.agent || agentsDone.has(step.agent)) continue;
     agentsDone.add(step.agent);
 
     const agent = {
@@ -132,6 +146,47 @@ export async function init(opts = {}) {
         join(skillDir, 'learnings.md'),
         `# ${skill} — Learnings\n\nCapture lessons learned from each run.\n`
       );
+    }
+  }
+
+  // ── Stack overlay: replace skill stubs with domain-specific skills ────
+  let stackSkillCount = 0;
+  let stackPipelineCount = 0;
+  if (stackName !== 'generic') {
+    // Copy stack skill files over the generic stubs
+    const stackDir = join(STACKS_DIR, stackName);
+    const stackSkillsDir = join(stackDir, 'skills');
+    if (existsSync(stackSkillsDir)) {
+      const skillFolders = readdirSync(stackSkillsDir).filter(f => {
+        try { return readdirSync(join(stackSkillsDir, f)).length > 0; }
+        catch { return false; }
+      });
+      for (const skillFolder of skillFolders) {
+        const srcDir = join(stackSkillsDir, skillFolder);
+        const destDir = join(root, ROBIN_DIR, 'skills', skillFolder);
+        mkdirSync(destDir, { recursive: true });
+        const files = readdirSync(srcDir).filter(f => !f.startsWith('.'));
+        for (const file of files) {
+          writeFileSync(
+            join(destDir, file),
+            readFileSync(join(srcDir, file), 'utf8')
+          );
+        }
+        stackSkillCount++;
+      }
+    }
+
+    // Copy stack pipeline files
+    const stackPipelinesDir = join(stackDir, 'pipelines');
+    if (existsSync(stackPipelinesDir)) {
+      const pipelineFiles = readdirSync(stackPipelinesDir).filter(f => f.endsWith('.yml'));
+      for (const file of pipelineFiles) {
+        writeFileSync(
+          join(root, ROBIN_DIR, 'pipelines', file),
+          readFileSync(join(stackPipelinesDir, file), 'utf8')
+        );
+        stackPipelineCount++;
+      }
     }
   }
 
@@ -175,6 +230,11 @@ export async function init(opts = {}) {
       config: { max_turns: 40, max_budget_usd: 8, timeout_secs: 3600 },
     },
   };
+
+  // Merge in stack-specific job templates
+  if (stack.templates) {
+    Object.assign(jobTemplates, stack.templates);
+  }
 
   for (const [name, template] of Object.entries(jobTemplates)) {
     writeFileSync(
@@ -245,12 +305,13 @@ This project uses Robin Cowork for composable AI marketing pipelines.
   }
 
   // ── Summary ────────────────────────────────────────────────────────────
+  const totalPipelines = Object.keys(STARTER_PIPELINES).length + stackPipelineCount;
   console.log('  Scaffolded:');
-  console.log(`    ${CONFIG_FILE}              — configuration`);
-  console.log(`    ${ROBIN_DIR}/pipelines/      — ${Object.keys(STARTER_PIPELINES).length} starter pipelines`);
+  console.log(`    ${CONFIG_FILE}              — configuration${stackName !== 'generic' ? ` (stack: ${stackName})` : ''}`);
+  console.log(`    ${ROBIN_DIR}/pipelines/      — ${totalPipelines} pipelines${stackPipelineCount ? ` (${Object.keys(STARTER_PIPELINES).length} base + ${stackPipelineCount} ${stackName})` : ''}`);
   console.log(`    ${ROBIN_DIR}/channels/       — 4 channel adapters`);
   console.log(`    ${ROBIN_DIR}/agents/         — ${agentsDone.size} agent definitions`);
-  console.log(`    ${ROBIN_DIR}/skills/         — ${skillsDone.size} skill stubs`);
+  console.log(`    ${ROBIN_DIR}/skills/         — ${skillsDone.size} skills${stackSkillCount ? ` (${stackSkillCount} upgraded by ${stackName} stack)` : ''}`);
   console.log(`    ${ROBIN_DIR}/templates/      — ${Object.keys(presets).length + Object.keys(jobTemplates).length} templates (${Object.keys(presets).length} pipeline + ${Object.keys(jobTemplates).length} job)`);
   console.log(`    ${ROBIN_DIR}/briefs/         — ready for briefs`);
   console.log(`    ${ROBIN_DIR}/campaigns/      — ready for campaigns`);
