@@ -1,0 +1,6 @@
+node_modules/
+.robin/state/
+.robin/logs/
+.robin/.env
+*.log
+.DS_Store

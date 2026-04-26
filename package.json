@@ -1,0 +1,40 @@
+{
+  "name": "robincowork",
+  "version": "0.1.0",
+  "description": "Robin Cowork — your AI marketing team. Campaign automation framework for Claude Code.",
+  "type": "module",
+  "main": "lib/index.js",
+  "bin": {
+    "robin": "./bin/robin.js"
+  },
+  "scripts": {
+    "test": "jest",
+    "lint": "eslint ."
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "ai",
+    "marketing",
+    "automation",
+    "campaigns",
+    "outreach",
+    "content",
+    "seo",
+    "agents"
+  ],
+  "author": "CC Evans",
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^5.3.0",
+    "commander": "^12.1.0",
+    "js-yaml": "^4.1.0",
+    "glob": "^10.3.0"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
