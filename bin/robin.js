@@ -182,6 +182,16 @@ outreach
     await sendOutreach(name, opts);
   });
 
+// ── Import ───────────────────────────────────────────────────────────────
+program
+  .command('import')
+  .description('Import jobs from ~/.claude/jobs/ into Robin format')
+  .option('--source <path>', 'Source directory', '~/.claude/jobs')
+  .action(async (opts) => {
+    const { importJobs } = await import('../commands/import.js');
+    await importJobs(opts);
+  });
+
 // ── Run ───────────────────────────────────────────────────────────────────
 program
   .command('run <type> <name>')

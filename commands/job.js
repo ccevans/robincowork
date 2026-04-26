@@ -42,29 +42,31 @@ export async function runJob(name, opts) {
     return;
   }
 
-  if (opts.dryRun) {
-    console.log(`\n  [DRY RUN] Would run job: ${job.slug}`);
-    console.log(`  Max turns: ${job.config?.max_turns || 100}`);
-    console.log(`  Budget: $${job.config?.max_budget_usd || 10}`);
-    console.log(`  Timeout: ${job.config?.timeout_secs || 3600}s\n`);
-    return;
-  }
-
-  console.log(`\n  Running job: ${job.slug}...`);
   const root = findProjectRoot();
   const runnerPath = join(root, '.robin', 'runner.mjs');
 
   if (!existsSync(runnerPath)) {
-    console.log('  Runner not found. Run `robin init` first.\n');
+    console.log('  Runner not found at .robin/runner.mjs — run `robin init` first.\n');
     return;
   }
 
+  const args = [`"${runnerPath}"`, '--job', job.slug];
+  if (opts.dryRun) args.push('--dry-run');
+
+  console.log(`\n  ${opts.dryRun ? '[DRY RUN] ' : ''}Running job: ${job.slug}...\n`);
+
   try {
-    execSync(`node "${runnerPath}" --job ${job.slug}`, {
+    // Use spawn for streaming output instead of execSync buffering
+    const { spawnSync } = await import('child_process');
+    const result = spawnSync('node', [runnerPath, '--job', job.slug, ...(opts.dryRun ? ['--dry-run'] : [])], {
       cwd: root,
       stdio: 'inherit',
-      timeout: (job.config?.timeout_secs || 3600) * 1000,
+      timeout: ((job.config?.timeout_secs || 3600) + 300) * 1000,
     });
+
+    if (result.status !== 0 && !opts.dryRun) {
+      console.error(`\n  Job exited with code ${result.status}\n`);
+    }
   } catch (err) {
     console.error(`  Job failed: ${err.message}\n`);
   }
