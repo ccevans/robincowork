@@ -55,9 +55,23 @@ export async function viewPipelineCmd(slug) {
 
   console.log('  Steps:');
   for (const step of resolved) {
-    console.log(`    ${step.order}. [${step.category}] ${step.name}`);
-    console.log(`       Agent: ${step.agent}  |  Skills: ${step.skills.join(', ')}`);
-    console.log(`       Timeout: ${step.config.timeout_secs}s  |  Max turns: ${step.config.max_turns}  |  Budget: $${step.config.max_budget_usd}`);
+    // Build metadata tags
+    const meta = [];
+    if (step.post_hook) meta.push(`post_hook: ${step.post_hook}`);
+    if (step.parallel) meta.push(`parallel: ${step.parallel.length} agents`);
+    if (step.condition) meta.push(`condition: ${step.condition}`);
+    if (step.preflight) meta.push(`preflight: ${step.preflight}`);
+    if (step.command) meta.push(`command: ${step.command}`);
+    if (step.type === 'shell') meta.push('type: shell');
+    const metaStr = meta.length > 0 ? `  ${meta.join(', ')}` : '';
+
+    console.log(`    ${step.order}. [${step.category}] ${step.name}${metaStr}`);
+    console.log(`       Agent: ${step.agent || '(none)'}  |  Skills: ${step.skills.length ? step.skills.join(', ') : '(none)'}`);
+    if (step.config.max_turns) {
+      console.log(`       Timeout: ${step.config.timeout_secs}s  |  Max turns: ${step.config.max_turns}  |  Budget: $${step.config.max_budget_usd}`);
+    } else {
+      console.log(`       Timeout: ${step.config.timeout_secs}s`);
+    }
   }
   console.log();
 }

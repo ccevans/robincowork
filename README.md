@@ -120,6 +120,63 @@ robin dashboard           # Full workspace overview
 robin job logs my-job     # Recent run history
 ```
 
+## Step Features
+
+Pipeline steps support advanced execution modes beyond the default SDK query.
+
+### Post-Step Hooks
+
+Run a script after a step completes successfully. The step result is available as `ROBIN_STEP_RESULT` env var.
+
+```yaml
+steps:
+  - step: publish
+    post_hook: scripts/publish.sh
+    post_hook_args: [--env, production]
+```
+
+### Shell Steps
+
+Run shell commands directly without invoking the AI agent. Useful for git operations, file transforms, or deploys.
+
+```yaml
+steps:
+  - step: shell
+    type: shell
+    command: git checkout -b feature/content && git add -A && git commit -m "New content"
+    config:
+      timeout_secs: 60
+```
+
+### Conditional Steps
+
+Skip steps based on a preflight script exit code or a JS expression evaluated against the previous step result.
+
+```yaml
+steps:
+  - step: review
+    condition: "previous.status === 'ok' && !previous.result.includes('nothing_to_do')"
+
+  - step: publish
+    preflight: scripts/check-branch.sh
+```
+
+### Parallel Steps
+
+Run multiple AI agents concurrently on the same step. Results are aggregated.
+
+```yaml
+steps:
+  - step: review
+    parallel:
+      - agent: robin-editor
+        skills: [editorial-review]
+      - agent: robin-seo
+        skills: [seo-audit]
+      - agent: robin-reviewer
+        skills: [content-writing]
+```
+
 ## How It Works
 
 Robin Cowork builds on the Claude Agent SDK. Each job runs as a scheduled `query()` call with:

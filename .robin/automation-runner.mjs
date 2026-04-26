@@ -16,6 +16,7 @@ delete process.env.CLAUDECODE;
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { readFile, appendFile, writeFile, mkdir, unlink } from 'fs/promises';
 import { readFileSync, existsSync } from 'fs';
+import { execSync } from 'child_process';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
@@ -169,31 +170,13 @@ async function buildSystemPrompt(files, baseDir) {
   return parts.join('\n\n---\n\n');
 }
 
-// ─── Run a single step via Claude SDK ────────────────────────────────────────
+// ─── Run a single SDK query ─────────────────────────────────────────────────
 
-async function runStep(step, context, budgetRemaining) {
+async function runSdkQuery(promptText, systemPrompt, step, budgetRemaining) {
   const stepTimeout = step.timeout_secs || 1800;
   const stepMaxTurns = step.max_turns || 50;
   const stepBudget = Math.min(step.max_budget_usd || 10.0, budgetRemaining);
-  const stepSkillFiles = step.skill_files || [];
   const stepAllowedTools = step.allowed_tools || ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'];
-
-  const systemPrompt = await buildSystemPrompt(stepSkillFiles, workDir);
-
-  // Read step prompt file if it exists, otherwise use inline prompt
-  let promptText = step.prompt || `Run step: ${step.name}`;
-  const promptFile = join(PROJECT_ROOT, '.robin', 'automations', 'prompts', `${autoSlug}-${step.name}.md`);
-  if (existsSync(promptFile)) {
-    promptText = readFileSync(promptFile, 'utf8');
-  }
-
-  // Inject context from previous steps
-  if (context.length > 0) {
-    const contextBlock = context.map(c =>
-      `## Step "${c.step}" result (${c.status}):\n${c.result?.substring(0, 2000) || 'No output'}`
-    ).join('\n\n');
-    promptText = `${promptText}\n\n---\n\n# Context from previous steps:\n\n${contextBlock}`;
-  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), stepTimeout * 1000);
@@ -251,6 +234,122 @@ async function runStep(step, context, budgetRemaining) {
     costUsd: resultMessage.total_cost_usd,
     numTurns: resultMessage.num_turns,
   };
+}
+
+// ─── Run a single step (with condition/shell/parallel/post_hook support) ────
+
+async function runStep(step, context, budgetRemaining) {
+  const stepSkillFiles = step.skill_files || [];
+  const systemPrompt = await buildSystemPrompt(stepSkillFiles, workDir);
+
+  // 1. Condition / preflight checks
+  if (step.preflight) {
+    try {
+      execSync(step.preflight, { cwd: workDir, stdio: 'pipe', timeout: 30000 });
+    } catch {
+      return { status: 'skipped', result: `Preflight failed: ${step.preflight}`, durationMs: 0, costUsd: 0 };
+    }
+  }
+
+  if (step.condition) {
+    const previous = context.length > 0 ? context[context.length - 1] : { status: 'ok', result: '' };
+    try {
+      const conditionFn = new Function('previous', `return !!(${step.condition})`);
+      if (!conditionFn(previous)) {
+        return { status: 'skipped', result: `Condition not met: ${step.condition}`, durationMs: 0, costUsd: 0 };
+      }
+    } catch (err) {
+      console.error(`  Condition evaluation error: ${err.message}`);
+    }
+  }
+
+  let result;
+
+  // 2. Shell step — run command directly, no SDK
+  if (step.command || step.type === 'shell') {
+    const shellStart = Date.now();
+    try {
+      const output = execSync(step.command, {
+        cwd: workDir,
+        encoding: 'utf8',
+        timeout: (step.timeout_secs || 300) * 1000,
+      });
+      result = { status: 'ok', result: output, usage: null, durationMs: Date.now() - shellStart, costUsd: 0 };
+    } catch (err) {
+      result = { status: 'error', result: err.message, usage: null, durationMs: Date.now() - shellStart, costUsd: 0 };
+    }
+
+  // 3. Parallel step — run multiple SDK queries concurrently
+  } else if (step.parallel && Array.isArray(step.parallel)) {
+    // Read step prompt
+    let promptText = step.prompt || `Run step: ${step.name}`;
+    const promptFile = join(PROJECT_ROOT, '.robin', 'automations', 'prompts', `${autoSlug}-${step.name}.md`);
+    if (existsSync(promptFile)) { promptText = readFileSync(promptFile, 'utf8'); }
+    if (context.length > 0) {
+      const contextBlock = context.map(c =>
+        `## Step "${c.step}" result (${c.status}):\n${c.result?.substring(0, 2000) || 'No output'}`
+      ).join('\n\n');
+      promptText = `${promptText}\n\n---\n\n# Context from previous steps:\n\n${contextBlock}`;
+    }
+
+    const promises = step.parallel.map(p => {
+      const pSkillFiles = p.skill_files || stepSkillFiles;
+      return (async () => {
+        const pSysPrompt = await buildSystemPrompt(pSkillFiles, workDir);
+        return runSdkQuery(
+          p.prompt || promptText,
+          pSysPrompt,
+          { ...step, max_turns: p.max_turns || step.max_turns, timeout_secs: p.timeout_secs || step.timeout_secs, max_budget_usd: p.max_budget_usd || step.max_budget_usd },
+          budgetRemaining / step.parallel.length,
+        );
+      })();
+    });
+    const results = await Promise.all(promises);
+    const combinedResult = results.map((r, i) => {
+      const agent = step.parallel[i].agent || `agent-${i + 1}`;
+      return `## ${agent}\n\n${r.result || 'No output'}`;
+    }).join('\n\n---\n\n');
+    result = {
+      status: results.every(r => r.status === 'ok') ? 'ok' : 'error',
+      result: combinedResult,
+      usage: null,
+      durationMs: Math.max(...results.map(r => r.durationMs || 0)),
+      costUsd: results.reduce((sum, r) => sum + (r.costUsd || 0), 0),
+      numTurns: results.reduce((sum, r) => sum + (r.numTurns || 0), 0),
+    };
+
+  // 4. Standard SDK query
+  } else {
+    let promptText = step.prompt || `Run step: ${step.name}`;
+    const promptFile = join(PROJECT_ROOT, '.robin', 'automations', 'prompts', `${autoSlug}-${step.name}.md`);
+    if (existsSync(promptFile)) { promptText = readFileSync(promptFile, 'utf8'); }
+    if (context.length > 0) {
+      const contextBlock = context.map(c =>
+        `## Step "${c.step}" result (${c.status}):\n${c.result?.substring(0, 2000) || 'No output'}`
+      ).join('\n\n');
+      promptText = `${promptText}\n\n---\n\n# Context from previous steps:\n\n${contextBlock}`;
+    }
+    result = await runSdkQuery(promptText, systemPrompt, step, budgetRemaining);
+  }
+
+  // 5. Post-step hook
+  if (result.status === 'ok' && step.post_hook) {
+    try {
+      const hookCmd = step.post_hook + ' ' + (step.post_hook_args || []).join(' ');
+      const hookResult = execSync(hookCmd, {
+        cwd: workDir,
+        encoding: 'utf8',
+        timeout: 60000,
+        env: { ...process.env, ROBIN_STEP_RESULT: JSON.stringify(result.result?.substring(0, 5000)) },
+      });
+      result.result += '\n\nPost-hook output: ' + hookResult.substring(0, 1000);
+    } catch (err) {
+      console.error(`  Post-hook failed: ${err.message}`);
+      result.result += `\n\nPost-hook error: ${err.message}`;
+    }
+  }
+
+  return result;
 }
 
 // ─── Determine steps to run ──────────────────────────────────────────────────

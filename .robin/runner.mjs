@@ -211,20 +211,136 @@ async function runBriefMode() {
   const runName = `brief-${briefId}-${currentStage}`;
   console.log(`\nBrief ${briefId}: running step "${currentStage}" (${stepDef.name})\n`);
 
-  const result = await runQueryWithRetry({
-    prompt,
-    systemPrompt,
-    timeoutS: stepConfig.timeout_secs,
-    options: {
-      cwd: PROJECT_ROOT,
-      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'WebSearch', 'WebFetch'],
-      permissionMode: 'dontAsk',
-      maxTurns: stepConfig.max_turns,
-      maxBudgetUsd: stepConfig.max_budget_usd,
-      effort: 'high',
-      persistSession: false,
-    },
-  });
+  // ── Condition / Preflight checks ──────────────────────────────────────────
+  if (pipelineStep.preflight) {
+    try {
+      execSync(pipelineStep.preflight, { cwd: PROJECT_ROOT, stdio: 'pipe', timeout: 30000 });
+      console.log(`  Preflight passed: ${pipelineStep.preflight}`);
+    } catch {
+      console.log(`  Preflight failed — skipping step "${currentStage}"`);
+      const skipResult = { status: 'skipped', result: 'Preflight check failed', usage: null, durationMs: 0, costUsd: 0 };
+      await advanceBrief(brief, briefPath, pipeline, currentStage, briefId, skipResult);
+      process.exit(0);
+    }
+  }
+
+  if (pipelineStep.condition) {
+    // Evaluate condition against previous step context
+    const previousArtifacts = readdirSync(briefDir).filter(f => f.endsWith('-result.md'));
+    const previousResult = previousArtifacts.length > 0
+      ? readFileSync(join(briefDir, previousArtifacts[previousArtifacts.length - 1]), 'utf8')
+      : '';
+    const previous = { status: 'ok', result: previousResult };
+    try {
+      const conditionFn = new Function('previous', `return !!(${pipelineStep.condition})`);
+      const conditionResult = conditionFn(previous);
+      if (!conditionResult) {
+        console.log(`  Condition not met — skipping step "${currentStage}"`);
+        const skipResult = { status: 'skipped', result: `Condition not met: ${pipelineStep.condition}`, usage: null, durationMs: 0, costUsd: 0 };
+        await advanceBrief(brief, briefPath, pipeline, currentStage, briefId, skipResult);
+        process.exit(0);
+      }
+    } catch (err) {
+      console.error(`  Condition evaluation error: ${err.message}`);
+    }
+  }
+
+  let result;
+
+  // ── Shell step — run command directly, no SDK ─────────────────────────────
+  if (pipelineStep.command || pipelineStep.type === 'shell') {
+    const shellStart = Date.now();
+    try {
+      const output = execSync(pipelineStep.command, {
+        cwd: PROJECT_ROOT,
+        encoding: 'utf8',
+        timeout: (stepConfig.timeout_secs || 300) * 1000,
+      });
+      result = { status: 'ok', result: output, usage: null, durationMs: Date.now() - shellStart, costUsd: 0 };
+    } catch (err) {
+      result = { status: 'error', result: err.message, usage: null, durationMs: Date.now() - shellStart, costUsd: 0 };
+    }
+
+  // ── Parallel step — run multiple SDK queries concurrently ─────────────────
+  } else if (pipelineStep.parallel && Array.isArray(pipelineStep.parallel)) {
+    console.log(`  Running ${pipelineStep.parallel.length} parallel agents...`);
+    const parallelStart = Date.now();
+    const promises = pipelineStep.parallel.map(p => {
+      const pSkills = p.skills || skills;
+      const pSystemParts = [];
+      for (const skill of pSkills) {
+        const skillPath = join(PROJECT_ROOT, '.robin', 'skills', skill, 'SKILL.md');
+        if (existsSync(skillPath)) {
+          try { pSystemParts.push(`# Skill: ${skill}\n\n${readFileSync(skillPath, 'utf8')}`); } catch {}
+        }
+      }
+      return runQueryWithRetry({
+        prompt: p.prompt || prompt,
+        systemPrompt: pSystemParts.join('\n\n---\n\n'),
+        timeoutS: p.timeout_secs || stepConfig.timeout_secs,
+        options: {
+          cwd: PROJECT_ROOT,
+          allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'WebSearch', 'WebFetch'],
+          permissionMode: 'dontAsk',
+          maxTurns: p.max_turns || stepConfig.max_turns,
+          maxBudgetUsd: p.max_budget_usd || stepConfig.max_budget_usd,
+          effort: 'high',
+          persistSession: false,
+        },
+      });
+    });
+    const results = await Promise.all(promises);
+    const combinedResult = results.map((r, i) => {
+      const agent = pipelineStep.parallel[i].agent || `agent-${i + 1}`;
+      return `## ${agent}\n\n${r.result || 'No output'}`;
+    }).join('\n\n---\n\n');
+    const totalCost = results.reduce((sum, r) => sum + (r.costUsd || 0), 0);
+    const maxDuration = Math.max(...results.map(r => r.durationMs || 0));
+    const allOk = results.every(r => r.status === 'ok');
+    result = {
+      status: allOk ? 'ok' : 'error',
+      result: combinedResult,
+      usage: null,
+      durationMs: maxDuration,
+      costUsd: totalCost,
+      numTurns: results.reduce((sum, r) => sum + (r.numTurns || 0), 0),
+    };
+
+  // ── Standard SDK query ────────────────────────────────────────────────────
+  } else {
+    result = await runQueryWithRetry({
+      prompt,
+      systemPrompt,
+      timeoutS: stepConfig.timeout_secs,
+      options: {
+        cwd: PROJECT_ROOT,
+        allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'WebSearch', 'WebFetch'],
+        permissionMode: 'dontAsk',
+        maxTurns: stepConfig.max_turns,
+        maxBudgetUsd: stepConfig.max_budget_usd,
+        effort: 'high',
+        persistSession: false,
+      },
+    });
+  }
+
+  // ── Post-step hook ────────────────────────────────────────────────────────
+  if (result.status === 'ok' && pipelineStep.post_hook) {
+    try {
+      const hookCmd = pipelineStep.post_hook + ' ' + (pipelineStep.post_hook_args || []).join(' ');
+      const hookResult = execSync(hookCmd, {
+        cwd: PROJECT_ROOT,
+        encoding: 'utf8',
+        timeout: 60000,
+        env: { ...process.env, ROBIN_STEP_RESULT: JSON.stringify(result.result?.substring(0, 5000)) },
+      });
+      result.result += '\n\nPost-hook output: ' + hookResult.substring(0, 1000);
+      console.log(`  Post-hook completed: ${pipelineStep.post_hook}`);
+    } catch (err) {
+      console.error(`  Post-hook failed: ${err.message}`);
+      result.result += `\n\nPost-hook error: ${err.message}`;
+    }
+  }
 
   // Log result
   await mkdir(join(PROJECT_ROOT, '.robin', 'logs'), { recursive: true });
@@ -284,6 +400,28 @@ async function runBriefMode() {
   }
 
   process.exit(result.status === 'ok' ? 0 : 1);
+}
+
+// ─── Brief advancement helper ───────────────────────────────────────────────
+
+async function advanceBrief(brief, briefPath, pipeline, currentStage, briefId, result) {
+  const stepSlugs = pipeline.steps.map(s => s.step || s);
+  const currentIdx = stepSlugs.indexOf(currentStage);
+
+  if (currentIdx >= stepSlugs.length - 1) {
+    brief.stage = null;
+    brief.status = 'done';
+    brief.history = brief.history || [];
+    brief.history.push({ action: 'completed', from: currentStage, at: new Date().toISOString() });
+  } else {
+    const nextStep = stepSlugs[currentIdx + 1];
+    brief.history = brief.history || [];
+    brief.history.push({ action: 'advanced', from: currentStage, to: nextStep, at: new Date().toISOString() });
+    brief.stage = nextStep;
+  }
+
+  brief.updated = new Date().toISOString();
+  writeFileSync(briefPath, yaml.dump(brief, { lineWidth: 120 }));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

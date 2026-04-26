@@ -136,13 +136,10 @@ export async function init(opts = {}) {
   }
 
   // ── Pipeline presets (templates dir) ──────────────────────────────────
-  const presets = {
-    'pipeline-blog-content': STARTER_PIPELINES['blog-content'],
-    'pipeline-email-outreach': STARTER_PIPELINES['email-outreach'],
-    'pipeline-directory': STARTER_PIPELINES['directory'],
-    'pipeline-social-media': STARTER_PIPELINES['social-media'],
-    'pipeline-content-audit': STARTER_PIPELINES['content-audit'],
-  };
+  const presets = {};
+  for (const [slug, pipeline] of Object.entries(STARTER_PIPELINES)) {
+    presets[`pipeline-${slug}`] = pipeline;
+  }
 
   for (const [name, preset] of Object.entries(presets)) {
     writeFileSync(
@@ -250,11 +247,11 @@ This project uses Robin Cowork for composable AI marketing pipelines.
   // ── Summary ────────────────────────────────────────────────────────────
   console.log('  Scaffolded:');
   console.log(`    ${CONFIG_FILE}              — configuration`);
-  console.log(`    ${ROBIN_DIR}/pipelines/      — 5 starter pipelines`);
+  console.log(`    ${ROBIN_DIR}/pipelines/      — ${Object.keys(STARTER_PIPELINES).length} starter pipelines`);
   console.log(`    ${ROBIN_DIR}/channels/       — 4 channel adapters`);
   console.log(`    ${ROBIN_DIR}/agents/         — ${agentsDone.size} agent definitions`);
   console.log(`    ${ROBIN_DIR}/skills/         — ${skillsDone.size} skill stubs`);
-  console.log(`    ${ROBIN_DIR}/templates/      — 9 templates (5 pipeline + 4 job)`);
+  console.log(`    ${ROBIN_DIR}/templates/      — ${Object.keys(presets).length + Object.keys(jobTemplates).length} templates (${Object.keys(presets).length} pipeline + ${Object.keys(jobTemplates).length} job)`);
   console.log(`    ${ROBIN_DIR}/briefs/         — ready for briefs`);
   console.log(`    ${ROBIN_DIR}/campaigns/      — ready for campaigns`);
   console.log(`    ${ROBIN_DIR}/audiences/      — ready for audiences`);
