@@ -7,6 +7,7 @@ import { STEPS, CATEGORIES } from '../lib/steps.js';
 import { STARTER_PIPELINES } from '../lib/pipelines.js';
 import { STARTER_CHANNELS } from '../lib/channels.js';
 import { loadStack, listAvailableStacks, STACKS_DIR } from '../lib/stacks.js';
+import { renderDir, buildTemplateData, TEMPLATES_DIR } from '../lib/template.js';
 
 export async function init(opts = {}) {
   const root = process.cwd();
@@ -106,8 +107,21 @@ export async function init(opts = {}) {
     );
   }
 
-  // ── Agent definitions (one per step agent) ────────────────────────────
+  // ── Agent definitions (render .md.ejs templates or fall back to YAML stubs) ─
+  const templateData = buildTemplateData(config, root);
+  const agentTemplatesDir = join(TEMPLATES_DIR, 'agents');
   const agentsDone = new Set();
+
+  if (existsSync(agentTemplatesDir)) {
+    renderDir(agentTemplatesDir, join(root, ROBIN_DIR, 'agents'), templateData);
+    // Count rendered agents
+    const renderedAgents = readdirSync(agentTemplatesDir).filter(f => f.endsWith('.md.ejs'));
+    for (const f of renderedAgents) {
+      agentsDone.add(f.replace('.md.ejs', ''));
+    }
+  }
+
+  // Fall back to YAML stubs for any agents not covered by templates
   for (const [slug, step] of Object.entries(STEPS)) {
     if (!step.agent || agentsDone.has(step.agent)) continue;
     agentsDone.add(step.agent);
@@ -127,8 +141,22 @@ export async function init(opts = {}) {
     );
   }
 
-  // ── Skill stubs (one per skill referenced in steps) ───────────────────
+  // ── Skill templates (render .ejs templates or fall back to stubs) ─────
+  const skillTemplatesDir = join(TEMPLATES_DIR, 'skills');
   const skillsDone = new Set();
+
+  if (existsSync(skillTemplatesDir)) {
+    renderDir(skillTemplatesDir, join(root, ROBIN_DIR, 'skills'), templateData);
+    const renderedSkills = readdirSync(skillTemplatesDir).filter(f => {
+      try { return readdirSync(join(skillTemplatesDir, f)).length > 0; }
+      catch { return false; }
+    });
+    for (const s of renderedSkills) {
+      skillsDone.add(s);
+    }
+  }
+
+  // Fall back to stubs for any skills not covered by templates
   for (const step of Object.values(STEPS)) {
     for (const skill of step.skills) {
       if (skillsDone.has(skill)) continue;

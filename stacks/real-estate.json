@@ -6,7 +6,9 @@
   "pipelines": [
     "guide-builder",
     "directory-expansion",
-    "news-pipeline"
+    "news-pipeline",
+    "listing-launch",
+    "market-report"
   ],
   "skills": {
     "content-writing": "real-estate/skills/content-writing/SKILL.md",
@@ -16,7 +18,11 @@
     "quality-engineering": "real-estate/skills/quality-engineering/SKILL.md",
     "editorial-review": "real-estate/skills/editorial-review/SKILL.md",
     "seo-audit": "real-estate/skills/seo-audit/SKILL.md",
-    "web-scraping": "real-estate/skills/web-scraping/SKILL.md"
+    "web-scraping": "real-estate/skills/web-scraping/SKILL.md",
+    "listing-marketing": "real-estate/skills/listing-marketing/SKILL.md",
+    "market-reports": "real-estate/skills/market-reports/SKILL.md",
+    "investor-content": "real-estate/skills/investor-content/SKILL.md",
+    "agent-recruiting": "real-estate/skills/agent-recruiting/SKILL.md"
   },
   "agents": {
     "robin-writer": {

@@ -1,14 +1,15 @@
 {
   "name": "robincowork",
-  "version": "0.1.0",
-  "description": "Robin Cowork — your AI marketing team. Campaign automation framework for Claude Code.",
+  "version": "0.2.0",
+  "description": "Robin Cowork — your AI marketing team. Composable marketing automation pipelines for Claude Code.",
   "type": "module",
   "main": "lib/index.js",
   "bin": {
-    "robin": "./bin/robin.js"
+    "robin": "./bin/robin.js",
+    "robincowork": "./bin/robin.js"
   },
   "scripts": {
-    "test": "jest",
+    "test": "node --experimental-vm-modules node_modules/.bin/jest",
     "lint": "eslint ."
   },
   "keywords": [
@@ -21,15 +22,38 @@
     "outreach",
     "content",
     "seo",
-    "agents"
+    "agents",
+    "pipelines",
+    "scheduling",
+    "launchd",
+    "content-marketing",
+    "lead-generation"
   ],
   "author": "CC Evans",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ccevans/robincowork.git"
+  },
+  "homepage": "https://github.com/ccevans/robincowork#readme",
+  "bugs": {
+    "url": "https://github.com/ccevans/robincowork/issues"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "commands/",
+    "stacks/",
+    "templates/",
+    "README.md",
+    "LICENSE"
+  ],
   "dependencies": {
     "chalk": "^5.3.0",
     "commander": "^12.1.0",
-    "js-yaml": "^4.1.0",
-    "glob": "^10.3.0"
+    "ejs": "^5.0.2",
+    "glob": "^10.3.0",
+    "js-yaml": "^4.1.0"
   },
   "devDependencies": {
     "jest": "^29.7.0"

@@ -1,0 +1,40 @@
+name: Market Report Pipeline
+slug: market-report
+description: Monthly/quarterly market report — research data, write narrative, design charts, SEO review, publish, distribute via email
+steps:
+  - step: research
+    skills:
+      - research-methodology
+      - market-reports
+    config:
+      max_turns: 50
+      timeout_secs: 2400
+      max_budget_usd: 6.0
+  - step: write
+    skills:
+      - market-reports
+      - content-writing
+    config:
+      max_turns: 80
+      timeout_secs: 3600
+      max_budget_usd: 10.0
+  - step: design
+    config:
+      max_turns: 40
+      timeout_secs: 1800
+      max_budget_usd: 5.0
+  - step: seo-review
+    config:
+      max_turns: 30
+      timeout_secs: 1200
+      max_budget_usd: 3.0
+  - step: publish
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0
+  - step: send
+    config:
+      max_turns: 20
+      timeout_secs: 900
+      max_budget_usd: 2.0

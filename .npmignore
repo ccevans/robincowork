@@ -1,0 +1,18 @@
+# Tests
+test/
+jest.config.js
+
+# Robin state (project-specific, not package content)
+.robin/
+.robinrc.yml
+
+# Development
+.git/
+.gitignore
+.claude/
+docs/
+node_modules/
+
+# Logs and state
+*.log
+.DS_Store
